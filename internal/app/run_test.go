@@ -2074,11 +2074,12 @@ func TestRunRmCleanupExplainsReviewAndBlockedCounts(t *testing.T) {
 	}
 }
 
-func TestRunRmCleanupSaysCancelledWhenDeclined(t *testing.T) {
+func TestRunRmCleanupSaysCancelledWhenDeclinedAndNothingToReview(t *testing.T) {
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
 	removedCalls := []removeCall{}
 	deps := cleanupFixtureDeps(&removedCalls)
+	deps.worktrees = deps.worktrees[:3] // current, alpha, beta: all safe, nothing left to review
 
 	code := Run(context.Background(), []string{"rm", "--cleanup"}, strings.NewReader("\n"), stdout, stderr, deps)
 
@@ -2257,45 +2258,6 @@ func TestRunRmCleanupDeletesIdleDetachedTemporaryWorktrees(t *testing.T) {
 	}
 }
 
-func TestRunRmShowsIdleDetachedTemporaryPaths(t *testing.T) {
-	stdout := &bytes.Buffer{}
-	stderr := &bytes.Buffer{}
-	deps := fakeDeps{
-		repoKey:       "/repo/.git",
-		defaultBranch: "main",
-		worktrees: []worktree.Worktree{
-			{Path: "/repo", BranchLabel: "main", BranchRef: "refs/heads/main", IsCurrent: true},
-			{Path: "/repo/.worktrees/scratch-a", BranchLabel: "(detached)", IsDetached: true},
-			{Path: "/repo/.worktrees/scratch-b", BranchLabel: "(detached)", IsDetached: true},
-		},
-		detachedUniqueCommits: map[string]int{
-			"/repo/.worktrees/scratch-a": 0,
-			"/repo/.worktrees/scratch-b": 0,
-		},
-	}
-
-	code := Run(context.Background(), []string{"rm"}, strings.NewReader("1\nn\n"), stdout, stderr, deps)
-
-	if code != 130 {
-		t.Fatalf("expected cancelled exit code 130, got %d", code)
-	}
-	plainPrompt := ui.StripAnsi(stderr.String())
-	for _, want := range []string{
-		"✓ safe",
-		"[IDLE] temporary",
-		".worktrees/scratch-a",
-		".worktrees/scratch-b",
-		"clean + idle",
-	} {
-		if !strings.Contains(plainPrompt, want) {
-			t.Fatalf("expected rm prompt to contain %q, got %q", want, plainPrompt)
-		}
-	}
-	if stdout.Len() != 0 {
-		t.Fatalf("expected no stdout after cancel, got %q", stdout.String())
-	}
-}
-
 func TestRunRmCleanupWithNoSafeWorktreesDoesNotPrompt(t *testing.T) {
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
@@ -2442,14 +2404,14 @@ func TestRunRmHelpPrintsCommandHelp(t *testing.T) {
 	}
 	got := stdout.String()
 	for _, want := range []string{
-		"Usage: ww rm [--force] [target]",
-		"       ww rm --cleanup",
-		"Without a target, opens a selector.",
-		"--cleanup removes only clearly safe worktrees.",
-		"clean merged branch worktrees",
+		"Usage: ww rm",
+		"       ww rm [--force] <name>",
+		"Without a name, cleans up: deletes clearly safe worktrees after one",
+		"--cleanup is an alias for the no-name form.",
+		"clean worktrees whose branch is merged",
 		"[IDLE] temporary worktrees",
-		"dirty worktrees",
-		"unbranched detached worktrees with commits",
+		"worktrees with uncommitted files",
+		"detached worktrees with their own commits",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected rm help to contain %q, got %q", want, got)
@@ -2457,67 +2419,6 @@ func TestRunRmHelpPrintsCommandHelp(t *testing.T) {
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("expected no stderr output, got %q", stderr.String())
-	}
-}
-
-func TestRunRmInteractiveShowsSafetyJudgementAndConfirms(t *testing.T) {
-	stdout := &bytes.Buffer{}
-	stderr := &bytes.Buffer{}
-	removed := &removeCall{}
-	deps := fakeDeps{
-		repoKey:       "/repo/.git",
-		defaultBranch: "main",
-		removed:       removed,
-		worktrees: []worktree.Worktree{
-			{Path: "/repo", BranchLabel: "main", IsCurrent: true},
-			{Path: "/repo/.worktrees/alpha", BranchLabel: "alpha", BranchRef: "refs/heads/alpha"},
-			{Path: "/repo/.worktrees/beta", BranchLabel: "beta", BranchRef: "refs/heads/beta"},
-		},
-		previews: map[string]git.RemovalPreview{
-			"/repo/.worktrees/alpha": {
-				Worktree:     worktree.Worktree{Path: "/repo/.worktrees/alpha", BranchLabel: "alpha", BranchRef: "refs/heads/alpha"},
-				BaseBranch:   "main",
-				BranchMerged: true,
-				DeleteBranch: true,
-			},
-			"/repo/.worktrees/beta": {
-				Worktree:     worktree.Worktree{Path: "/repo/.worktrees/beta", BranchLabel: "beta", BranchRef: "refs/heads/beta"},
-				BaseBranch:   "main",
-				Dirty:        true,
-				BranchMerged: false,
-			},
-		},
-		removeResult: git.RemoveResult{
-			WorktreePath:    "/repo/.worktrees/alpha",
-			Branch:          "alpha",
-			BaseBranch:      "main",
-			RemovedWorktree: true,
-			DeletedBranch:   true,
-		},
-	}
-
-	code := Run(context.Background(), []string{"rm"}, strings.NewReader("1\ny\n"), stdout, stderr, deps)
-
-	if code != 0 {
-		t.Fatalf("expected exit code 0, got %d", code)
-	}
-	errOutput := ui.StripAnsi(stderr.String())
-	if !strings.Contains(errOutput, "Remove which worktree?") {
-		t.Fatalf("expected flat list header, got %q", stderr.String())
-	}
-	if !strings.Contains(errOutput, "1  ✓ safe    alpha") ||
-		!strings.Contains(errOutput, "clean + merged") {
-		t.Fatalf("expected alpha with safe judgement, got %q", errOutput)
-	}
-	if !strings.Contains(errOutput, "2  ! review  beta") ||
-		!strings.Contains(errOutput, "local changes") {
-		t.Fatalf("expected beta with review judgement, got %q", errOutput)
-	}
-	if !strings.Contains(stderr.String(), "Remove alpha? [y/N]") {
-		t.Fatalf("expected simple confirm prompt, got %q", stderr.String())
-	}
-	if !strings.Contains(stdout.String(), "Removed alpha (branch deleted)") {
-		t.Fatalf("expected one-line result, got %q", stdout.String())
 	}
 }
 
@@ -2598,45 +2499,57 @@ func TestRunRmDirtyWithForceShowsWarningConfirm(t *testing.T) {
 	}
 }
 
-func TestRunRmSingleCandidateSkipsList(t *testing.T) {
+func TestRunRmWithoutTargetRunsCleanup(t *testing.T) {
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
-	removed := &removeCall{}
-	deps := fakeDeps{
-		repoKey:       "/repo/.git",
-		defaultBranch: "main",
-		removed:       removed,
-		worktrees: []worktree.Worktree{
-			{Path: "/repo", BranchLabel: "main", IsCurrent: true},
-			{Path: "/repo/.worktrees/alpha", BranchLabel: "alpha", BranchRef: "refs/heads/alpha"},
-		},
-		previews: map[string]git.RemovalPreview{
-			"/repo/.worktrees/alpha": {
-				Worktree:     worktree.Worktree{Path: "/repo/.worktrees/alpha", BranchLabel: "alpha", BranchRef: "refs/heads/alpha"},
-				BaseBranch:   "main",
-				BranchMerged: true,
-				DeleteBranch: true,
-			},
-		},
-		removeResult: git.RemoveResult{
-			WorktreePath:    "/repo/.worktrees/alpha",
-			Branch:          "alpha",
-			BaseBranch:      "main",
-			RemovedWorktree: true,
-			DeletedBranch:   true,
-		},
-	}
+	removedCalls := []removeCall{}
+	deps := reviewFixtureDeps(&removedCalls)
 
-	code := Run(context.Background(), []string{"rm"}, strings.NewReader("y\n"), stdout, stderr, deps)
+	code := Run(context.Background(), []string{"rm"}, strings.NewReader("y\n\n"), stdout, stderr, deps)
 
 	if code != 0 {
-		t.Fatalf("expected exit code 0, got %d", code)
+		t.Fatalf("expected exit code 0, got %d, stderr=%q", code, stderr.String())
 	}
-	if strings.Contains(stderr.String(), "Remove which worktree?") {
-		t.Fatalf("expected no list for single candidate, got %q", stderr.String())
+	plain := ui.StripAnsi(stderr.String())
+	if !strings.Contains(plain, "2 worktrees are safe to delete.") || !strings.Contains(plain, "Review the 2 remaining worktrees one by one? [y/N]") {
+		t.Fatalf("expected bare ww rm to run the cleanup flow, got %q", plain)
 	}
-	if !strings.Contains(stderr.String(), "Remove alpha? [y/N]") {
-		t.Fatalf("expected direct confirm, got %q", stderr.String())
+	if len(removedCalls) != 2 {
+		t.Fatalf("expected the two safe worktrees removed, got %#v", removedCalls)
+	}
+}
+
+func TestRunRmDecliningBatchStillOffersReview(t *testing.T) {
+	stderr := &bytes.Buffer{}
+	removedCalls := []removeCall{}
+	deps := reviewFixtureDeps(&removedCalls)
+
+	// decline the batch, review, remove open-pr, stop
+	code := Run(context.Background(), []string{"rm"}, strings.NewReader("n\ny\ny\nq\n"), &bytes.Buffer{}, stderr, deps)
+
+	if code != 0 {
+		t.Fatalf("expected exit code 0, got %d, stderr=%q", code, stderr.String())
+	}
+	if len(removedCalls) != 1 || removedCalls[0].item.BranchLabel != "open-pr" {
+		t.Fatalf("expected only open-pr removed after skipping the batch, got %#v", removedCalls)
+	}
+	if !strings.Contains(ui.StripAnsi(stderr.String()), "Skipped the batch.") {
+		t.Fatalf("expected skip message, got %q", stderr.String())
+	}
+}
+
+func TestRunRmForceWithoutTargetIsRejected(t *testing.T) {
+	stderr := &bytes.Buffer{}
+	removedCalls := []removeCall{}
+	deps := reviewFixtureDeps(&removedCalls)
+
+	code := Run(context.Background(), []string{"rm", "--force"}, strings.NewReader(""), &bytes.Buffer{}, stderr, deps)
+
+	if code != 2 || len(removedCalls) != 0 {
+		t.Fatalf("expected usage error and no removals, got code=%d calls=%#v", code, removedCalls)
+	}
+	if !strings.Contains(stderr.String(), "--force needs a worktree name") {
+		t.Fatalf("expected explanation, got %q", stderr.String())
 	}
 }
 

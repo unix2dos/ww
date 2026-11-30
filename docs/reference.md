@@ -112,7 +112,7 @@ Then remove the `eval "$(ww-helper init ...)"` line from your shell rc file and 
 - `ww` or `ww switch` selects a worktree and switches into it.
 - `ww list` prints worktrees without changing directory. `ww list --verbose` adds labels, intent, and metadata.
 - `ww new <name>` creates a new worktree under `./.worktrees/<name>` and switches into it.
-- `ww rm [<name>]` removes a worktree and deletes its branch only when that branch is already merged into the effective base branch. Without a target, `ww rm` opens an interactive selector for review-and-remove.
+- `ww rm <name>` removes a worktree and deletes its branch only when that branch is already merged into the effective base branch. Without a name, `ww rm` cleans up: it deletes clearly safe worktrees after one confirmation, then offers to review the rest one by one.
 - `ww version` (or `ww --version`) prints the binary and protocol version. Local dev installs include the embedded Git commit when available.
 - `ww help` or `ww --help` prints the command summary.
 - `ww` uses `fzf` automatically when available and falls back to the built-in arrow-key selector otherwise.
@@ -367,14 +367,13 @@ The config file is optional. A missing file uses all built-in defaults. `XDG_CON
 ww rm
 ww rm feat-a
 ww rm --force feat-a
-ww rm --cleanup
 ```
 
-`ww rm` (no target) opens an interactive selector for review-and-remove. The selector marks clean merged worktrees as `safe` and marks dirty, unmerged, or branchless worktrees as `review` with a short reason. With a target, it removes that worktree directly after confirmation. The branch is deleted only when it is already merged into the effective base branch. Dirty worktrees stop before confirmation unless you explicitly rerun with `--force`.
+With a name, `ww rm` removes that worktree after confirmation. The branch is deleted only when it is already merged into the effective base branch. Dirty worktrees stop before confirmation unless you explicitly rerun with `--force`; `--force` always needs a name.
 
-`ww rm --cleanup` removes all clearly safe worktrees after one confirmation. Safe means clean files, already merged, and not the base branch. The prompt shows numbered names plus each last commit subject, and keeps base-branch, detached, dirty, or unmerged worktrees out of the deletion list. "Merged" counts a branch merged into the base branch or into `origin/<base>`, so a stale local base does not hide finished work. Records of worktrees whose directories are already gone are offered too, and cleared with `git worktree prune` on confirmation. Worktrees whose `.git` link is broken are never removed; `ww list` and `ww rm` print the `git worktree repair` command for them.
+Without a name, `ww rm` cleans up. It removes all clearly safe worktrees after one confirmation. `ww rm --cleanup` is an alias for this form. Safe means clean files, already merged, and not the base branch. The prompt shows numbered names plus each last commit subject, and keeps base-branch, detached, dirty, or unmerged worktrees out of the deletion list. "Merged" counts a branch merged into the base branch or into `origin/<base>`, so a stale local base does not hide finished work. Records of worktrees whose directories are already gone are offered too, and cleared with `git worktree prune` on confirmation. Worktrees whose `.git` link is broken are never removed; `ww list` and `ww rm` print the `git worktree repair` command for them.
 
-After the batch step, cleanup offers to review the worktrees it would not delete on its own, one at a time. Each one shows why it was held back, its uncommitted files (lost on removal), and its commits not in the base branch. Answer `y` to remove it, Enter to keep it, or `q` to stop. Removing an unmerged worktree keeps its branch, so those commits stay recoverable; only uncommitted files, and commits on a detached HEAD, are lost.
+After the batch step (or if you answer `N` to it), cleanup offers to review the worktrees it would not delete on its own, one at a time. Each one shows why it was held back, its uncommitted files (lost on removal), and its commits not in the base branch. Answer `y` to remove it, Enter to keep it, or `q` to stop. Removing an unmerged worktree keeps its branch, so those commits stay recoverable; only uncommitted files, and commits on a detached HEAD, are lost.
 
 ### Typical Flow
 
@@ -385,8 +384,7 @@ ww switch feat-a
 ww list
 ww new feat-b
 ww rm feat-a
-ww rm --cleanup  # delete all clearly safe worktrees after one confirmation
-ww rm           # interactive picker for review-and-remove
+ww rm           # delete safe worktrees at once, then review the rest one by one
 ```
 
 `ww`, `ww 2`, and `ww switch feat-a` all switch the current shell into the target worktree.

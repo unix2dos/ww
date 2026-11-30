@@ -4,8 +4,8 @@ Usage:
   ww [switch] [<index>|<name>]
   ww list
   ww new <name>
-  ww rm [--force] [<name>]    Remove one worktree.
-  ww rm --cleanup             Remove clearly safe worktrees.
+  ww rm                       Clean up: delete safe worktrees, then review the rest.
+  ww rm [--force] <name>      Remove one worktree.
   ww version
   ww help
 
@@ -26,8 +26,8 @@ Examples:
   ww 2
   ww switch feat-a
   ww new feat-demo
+  ww rm
   ww rm feat-demo
-  ww rm --cleanup
   ww --version
 EOF
 }

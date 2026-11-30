@@ -47,7 +47,7 @@ func TestPagesDemoContract(t *testing.T) {
 	if !strings.Contains(readme, "ww new feat-demo") {
 		t.Fatalf("expected README to document simple worktree creation")
 	}
-	if !strings.Contains(readme, "ww rm --cleanup") {
+	if !strings.Contains(readme, "ww rm             # delete safe worktrees at once, then review the rest one by one") {
 		t.Fatalf("expected README to document safe cleanup")
 	}
 	if strings.Contains(readme, "--non-interactive") {

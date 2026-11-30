@@ -925,11 +925,12 @@ func runRemove(ctx context.Context, args []string, in io.Reader, out io.Writer, 
 		return writeJSONSuccess(out, "rm", result)
 	}
 
-	if cfg.cleanup {
+	// Without a name, rm cleans up: batch-delete the clearly safe ones, then review the rest.
+	if cfg.cleanup || cfg.target == "" {
 		return runRemoveCleanup(ctx, in, out, errOut, deps)
 	}
 
-	// Human path keeps the interactive prompt flow.
+	// With a name, remove that one worktree after confirmation.
 	repoKey, items, _, skipped, warn, err := orderedWorktrees(ctx, deps)
 	if err != nil {
 		return writeCommandError("rm", out, errOut, cfg.json, err)
@@ -937,11 +938,9 @@ func runRemove(ctx context.Context, args []string, in io.Reader, out io.Writer, 
 	warnSkippedWorktrees(errOut, repoKey, skipped, true)
 	warnStateIssue(errOut, warn)
 
-	if cfg.target != "" {
-		if selected, matchErr := worktree.Match(items, cfg.target); matchErr == nil && selected.IsCurrent {
-			fmt.Fprintln(errOut, "Cannot remove the current worktree. Switch first: ww go <name>")
-			return 1
-		}
+	if selected, matchErr := worktree.Match(items, cfg.target); matchErr == nil && selected.IsCurrent {
+		fmt.Fprintln(errOut, "Cannot remove the current worktree. Switch first: ww go <name>")
+		return 1
 	}
 
 	candidates := filterNonCurrent(items)
@@ -957,7 +956,6 @@ func runRemove(ctx context.Context, args []string, in io.Reader, out io.Writer, 
 	if err != nil {
 		return writeCommandError("rm", out, errOut, cfg.json, err)
 	}
-	displayRoot := mainWorktreeRootFromRepoKey(repoKey)
 
 	previewed := make([]removalCandidate, 0, len(candidates))
 	for _, item := range candidates {
@@ -971,21 +969,10 @@ func runRemove(ctx context.Context, args []string, in io.Reader, out io.Writer, 
 	reader := bufio.NewReader(in)
 	var selected removalCandidate
 
-	if cfg.target != "" {
-		selected, err = matchRemovalCandidate(previewed, cfg.target)
-		if err != nil {
-			fmt.Fprintln(errOut, err)
-			return 2
-		}
-	} else if len(previewed) == 1 {
-		selected = previewed[0]
-	} else {
-		renderRemovalCandidates(errOut, previewed, displayRoot)
-		index, err := readChoice(reader, errOut, "\n> ", len(previewed), 0)
-		if err != nil {
-			return writeSelectionError(errOut, err)
-		}
-		selected = previewed[index-1]
+	selected, err = matchRemovalCandidate(previewed, cfg.target)
+	if err != nil {
+		fmt.Fprintln(errOut, err)
+		return 2
 	}
 
 	label := removalCandidateLabel(selected.displayItem)
@@ -1088,6 +1075,9 @@ func parseRemoveArgs(args []string) (removeConfig, error) {
 		case cfg.target != "":
 			return cfg, appError{Code: "input.invalid_argument", Message: "--cleanup cannot be combined with a target", ExitCode: 2}
 		}
+	}
+	if cfg.force && cfg.target == "" && !cfg.json && !cfg.help {
+		return cfg, appError{Code: "input.invalid_argument", Message: "--force needs a worktree name: ww rm --force <name>", ExitCode: 2}
 	}
 	if cfg.help && (cfg.json || cfg.force || cfg.cleanup || cfg.target != "") {
 		return cfg, appError{Code: "input.invalid_argument", Message: "rm help cannot be combined with other arguments", ExitCode: 2}
@@ -1435,9 +1425,13 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 		if err != nil {
 			return writeSelectionError(errOut, err)
 		}
-		if !confirmed {
+		if !confirmed && len(pending) == 0 {
 			fmt.Fprintln(errOut, "Cancelled. Nothing was removed.")
 			return 130
+		}
+		if !confirmed {
+			fmt.Fprintln(errOut, "Skipped the batch.")
+			safe, stale = nil, 0
 		}
 
 		// Keep going past a failure so one stuck worktree does not block the rest of the batch.
@@ -1632,19 +1626,6 @@ func cleanupDeletePrompt(n int) string {
 	return fmt.Sprintf("Delete these %d? [y/N] ", n)
 }
 
-func renderRemovalCandidates(w io.Writer, candidates []removalCandidate, displayRoot string) {
-	fmt.Fprintln(w, "Remove which worktree?")
-	fmt.Fprintln(w)
-	for i, c := range candidates {
-		label := removalCandidateLabel(c.displayItem)
-		status, reason := removalCandidateJudgement(c)
-		if c.idleTemporary {
-			label += "  " + ui.Dim(listDisplayPath(c.displayItem.Path, displayRoot))
-		}
-		fmt.Fprintf(w, "  %d  %s  %s  %s\n", i+1, status, label, reason)
-	}
-}
-
 func removalCandidateJudgement(candidate removalCandidate) (string, string) {
 	preview := candidate.preview
 	switch {
@@ -1672,38 +1653,6 @@ func removalCandidateLabel(item worktree.Worktree) string {
 		return label
 	}
 	return filepath.Base(item.Path)
-}
-
-func readChoice(reader *bufio.Reader, errOut io.Writer, prompt string, max int, defaultIndex int) (int, error) {
-	for {
-		fmt.Fprint(errOut, prompt)
-		line, err := reader.ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return 0, err
-		}
-
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			if defaultIndex > 0 {
-				return defaultIndex, nil
-			}
-			if errors.Is(err, io.EOF) {
-				return 0, io.EOF
-			}
-			fmt.Fprintln(errOut, "empty selection")
-			continue
-		}
-
-		index, convErr := strconv.Atoi(trimmed)
-		if convErr != nil || index <= 0 || index > max {
-			fmt.Fprintf(errOut, "invalid selection: %q\n", trimmed)
-			if errors.Is(err, io.EOF) {
-				return 0, io.EOF
-			}
-			continue
-		}
-		return index, nil
-	}
 }
 
 func confirmPrompt(reader *bufio.Reader, errOut io.Writer, prompt string) (bool, error) {
@@ -1931,7 +1880,7 @@ func printHelperHelp(out io.Writer) {
 	fmt.Fprintln(out, "init prints shell code that activates ww for zsh or bash.")
 	fmt.Fprintln(out, "gc evaluates explicit cleanup rules and prints matched worktrees.")
 	fmt.Fprintln(out, "rm removes one worktree.")
-	fmt.Fprintln(out, "rm --cleanup removes clearly safe worktrees.")
+	fmt.Fprintln(out, "rm without a name cleans up safe worktrees, then reviews the rest.")
 	fmt.Fprintln(out, "[IDLE] temporary = clean detached worktree with no commits beyond the status base.")
 	fmt.Fprintln(out, "version prints the binary and protocol version. Pass --json for the envelope form.")
 	fmt.Fprintln(out, "help prints this command summary.")
@@ -1953,17 +1902,21 @@ func printListHelp(out io.Writer) {
 }
 
 func printRemoveHelp(out io.Writer) {
-	fmt.Fprintln(out, "Usage: ww rm [--force] [target]")
-	fmt.Fprintln(out, "       ww rm --cleanup")
+	fmt.Fprintln(out, "Usage: ww rm")
+	fmt.Fprintln(out, "       ww rm [--force] <name>")
 	fmt.Fprintln(out, "")
-	fmt.Fprintln(out, "Without a target, opens a selector.")
-	fmt.Fprintln(out, "--cleanup removes only clearly safe worktrees.")
+	fmt.Fprintln(out, "Without a name, cleans up: deletes clearly safe worktrees after one")
+	fmt.Fprintln(out, "confirmation, then offers to review the rest one by one.")
+	fmt.Fprintln(out, "With a name, removes that worktree after confirmation.")
+	fmt.Fprintln(out, "--cleanup is an alias for the no-name form.")
 	fmt.Fprintln(out, "")
 	fmt.Fprintln(out, "Safe:")
-	fmt.Fprintln(out, "  - clean merged branch worktrees")
+	fmt.Fprintln(out, "  - clean worktrees whose branch is merged")
 	fmt.Fprintln(out, "  - [IDLE] temporary worktrees")
+	fmt.Fprintln(out, "  - records of worktrees whose directory is gone")
 	fmt.Fprintln(out, "")
-	fmt.Fprintln(out, "Review:")
-	fmt.Fprintln(out, "  - dirty worktrees")
-	fmt.Fprintln(out, "  - unbranched detached worktrees with commits")
+	fmt.Fprintln(out, "Reviewed one by one:")
+	fmt.Fprintln(out, "  - worktrees with uncommitted files")
+	fmt.Fprintln(out, "  - unmerged branches (the branch is kept on removal)")
+	fmt.Fprintln(out, "  - detached worktrees with their own commits")
 }

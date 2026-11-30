@@ -53,8 +53,8 @@ Then try the loop inside any Git repository:
 ww                # interactive switch
 ww new feat-demo  # create + cd into a new worktree
 ww list           # see all worktrees with status
-ww rm feat-demo   # remove with safety preview
-ww rm --cleanup   # delete clean, merged non-base worktrees after one confirmation
+ww rm             # delete safe worktrees at once, then review the rest one by one
+ww rm feat-demo   # remove one worktree with a safety preview
 ```
 
 For the fastest interactive switch, install `fzf`. If `fzf` is not on PATH, `ww` falls back to a built-in selector — the workflow still works without extra setup.
