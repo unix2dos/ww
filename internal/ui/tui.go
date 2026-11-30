@@ -50,7 +50,9 @@ func (OSRawMode) Prepare(in io.Reader) (func(), error) {
 
 func RenderTUI(w io.Writer, items []worktree.Worktree, active int, hidden int) {
 	fmt.Fprint(w, "\x1b[H\x1b[2J")
-	for i, row := range renderSwitchRows(items) {
+	header, rows := renderSwitchRows(items)
+	fmt.Fprintln(w, " "+header)
+	for i, row := range rows {
 		prefix := " "
 		if i == active {
 			prefix = "*"

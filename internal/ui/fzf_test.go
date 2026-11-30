@@ -10,10 +10,11 @@ import (
 )
 
 func TestFormatFzfCandidatesPrefixesIndexAndMarksCurrent(t *testing.T) {
-	got := StripAnsi(string(formatFzfCandidates([]worktree.Worktree{
+	_, candidates := formatFzfCandidates([]worktree.Worktree{
 		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true},
 		{Index: 4, BranchLabel: "feat-a", Path: "/repo/.worktrees/feat-a", Ahead: 2},
-	})))
+	})
+	got := StripAnsi(string(candidates))
 
 	lines := strings.Split(strings.TrimSpace(got), "\n")
 	if len(lines) != 2 {
@@ -40,7 +41,7 @@ func TestSelectWorktreeWithFzfHidesFinishedWorktreesAndSaysSo(t *testing.T) {
 	if strings.Contains(runner.gotStdin, "done") {
 		t.Fatalf("expected finished worktree hidden from fzf, got %q", runner.gotStdin)
 	}
-	if !strings.Contains(strings.Join(runner.gotArgs, " "), "--header=1 finished worktree hidden (merged, nothing uncommitted) · ww rm --cleanup") {
+	if !strings.Contains(strings.Join(runner.gotArgs, " "), "1 finished worktree hidden (merged, nothing uncommitted) · ww rm --cleanup") {
 		t.Fatalf("expected header explaining hidden worktree, args=%q", runner.gotArgs)
 	}
 }
@@ -61,16 +62,19 @@ func TestSelectWorktreeWithFzfReturnsSelectedWorktree(t *testing.T) {
 	if got.Path != "/repo/.worktrees/feat-a" {
 		t.Fatalf("expected selected worktree, got %#v", got)
 	}
-	if !strings.Contains(strings.Join(runner.gotArgs, " "), "--nth=2..") {
-		t.Fatalf("expected fzf to search non-index fields without rewriting output, args=%q", runner.gotArgs)
+	if !strings.Contains(strings.Join(runner.gotArgs, " "), "--with-nth=2..") {
+		t.Fatalf("expected fzf to hide the index field it returns, args=%q", runner.gotArgs)
+	}
+	if !strings.Contains(strings.Join(runner.gotArgs, " "), "--layout=reverse") {
+		t.Fatalf("expected header above rows, args=%q", runner.gotArgs)
+	}
+	if !strings.Contains(strings.Join(runner.gotArgs, "\n"), "DIRECTORY") {
+		t.Fatalf("expected column header, args=%q", runner.gotArgs)
 	}
 	if !strings.Contains(strings.Join(runner.gotArgs, " "), "--pointer=*") {
 		t.Fatalf("expected fzf pointer marker to follow active selection, args=%q", runner.gotArgs)
 	}
-	if !strings.Contains(strings.Join(runner.gotArgs, " "), "--tac") {
-		t.Fatalf("expected fzf to keep the list near the prompt while rendering top-down, args=%q", runner.gotArgs)
-	}
-	if !strings.Contains(strings.Join(runner.gotArgs, " "), "--bind=load:pos(2)") {
+	if !strings.Contains(strings.Join(runner.gotArgs, " "), "--bind=load:pos(1)") {
 		t.Fatalf("expected fzf to focus current worktree by default, args=%q", runner.gotArgs)
 	}
 }
@@ -88,7 +92,7 @@ func TestSelectWorktreeWithFzfFocusesCurrentWorktreeByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(strings.Join(runner.gotArgs, " "), "--bind=load:pos(1)") {
+	if !strings.Contains(strings.Join(runner.gotArgs, " "), "--bind=load:pos(2)") {
 		t.Fatalf("expected fzf to position cursor on current worktree, args=%q", runner.gotArgs)
 	}
 }

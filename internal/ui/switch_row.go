@@ -80,21 +80,27 @@ func hiddenFinishedNote(hidden int) string {
 }
 
 type switchLayout struct {
-	branch, status, age int
+	dir, status, age int
 }
 
-func switchLayoutFor(items []worktree.Worktree) switchLayout {
-	now := time.Now()
-	var l switchLayout
+const (
+	switchDirHeader    = "DIRECTORY"
+	switchStatusHeader = "STATUS"
+	switchAgeHeader    = "LAST USED"
+	switchBranchHeader = "BRANCH"
+)
+
+func switchLayoutFor(items []worktree.Worktree, now time.Time, home string) switchLayout {
+	l := switchLayout{dir: len(switchDirHeader), status: len(switchStatusHeader), age: len(switchAgeHeader)}
 	for _, item := range items {
-		l.branch = max(l.branch, len(item.BranchLabel))
+		l.dir = max(l.dir, len(shortenHome(item.Path, home)))
 		l.status = max(l.status, len(StripAnsi(SwitchStatus(item))))
 		l.age = max(l.age, len(relativeAge(item.LastUsedAt, now)))
 	}
 	return l
 }
 
-// formatSwitchRow renders "★ 3  branch  status  last used  ~/path".
+// formatSwitchRow renders "★ 3  ~/dir  status  last used  branch".
 func formatSwitchRow(item worktree.Worktree, l switchLayout, now time.Time, home string) string {
 	marker := " "
 	if item.IsCurrent {
@@ -103,22 +109,34 @@ func formatSwitchRow(item worktree.Worktree, l switchLayout, now time.Time, home
 	return fmt.Sprintf("%s %-2d  %s  %s  %s  %s",
 		marker,
 		item.Index,
-		PadRight(item.BranchLabel, l.branch),
+		PadRight(shortenHome(item.Path, home), l.dir),
 		PadRight(SwitchStatus(item), l.status),
 		PadRight(Dim(relativeAge(item.LastUsedAt, now)), l.age),
-		Dim(shortenHome(item.Path, home)),
+		item.BranchLabel,
 	)
 }
 
-func renderSwitchRows(items []worktree.Worktree) []string {
-	l := switchLayoutFor(items)
+// switchHeader titles the columns of formatSwitchRow with the same padding.
+func switchHeader(l switchLayout) string {
+	return Dim(fmt.Sprintf("  %-2s  %-*s  %-*s  %-*s  %s",
+		"#",
+		l.dir, switchDirHeader,
+		l.status, switchStatusHeader,
+		l.age, switchAgeHeader,
+		switchBranchHeader,
+	))
+}
+
+// renderSwitchRows returns the column header and one row per item.
+func renderSwitchRows(items []worktree.Worktree) (string, []string) {
 	now := time.Now()
 	home, _ := os.UserHomeDir()
+	l := switchLayoutFor(items, now, home)
 	rows := make([]string, 0, len(items))
 	for _, item := range items {
 		rows = append(rows, formatSwitchRow(item, l, now, home))
 	}
-	return rows
+	return switchHeader(l), rows
 }
 
 // relativeAge turns a unix-nanosecond timestamp into "3d ago"; 0 means never used.

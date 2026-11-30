@@ -45,19 +45,20 @@ func SelectWorktreeWithFzf(ctx context.Context, items []worktree.Worktree, runne
 	}
 
 	shown, hidden := switchCandidates(items)
-	input := formatFzfCandidates(shown)
+	header, input := formatFzfCandidates(shown)
+	if note := hiddenFinishedNote(hidden); note != "" {
+		header += "\n" + Dim(note)
+	}
 	args := []string{
 		"--ansi",
 		"--no-sort",
-		"--tac",
+		"--layout=reverse",
 		"--delimiter=\t",
-		"--nth=2..",
+		"--with-nth=2..", // field 1 is the index fzf hands back; the row already shows it
 		"--pointer=*",
+		"--header=" + header,
 		fmt.Sprintf("--bind=load:pos(%d)", initialFzfPosition(shown)),
 		"--prompt=Select> ",
-	}
-	if note := hiddenFinishedNote(hidden); note != "" {
-		args = append(args, "--header="+note)
 	}
 	stdout, _, err := runner.Run(ctx, "fzf", input, args...)
 	if err != nil {
@@ -86,18 +87,19 @@ func SelectWorktreeWithFzf(ctx context.Context, items []worktree.Worktree, runne
 	return worktree.Worktree{}, fmt.Errorf("selected worktree index %d not found", index)
 }
 
-func formatFzfCandidates(items []worktree.Worktree) []byte {
+func formatFzfCandidates(items []worktree.Worktree) (string, []byte) {
+	header, rows := renderSwitchRows(items)
 	var buf strings.Builder
-	for i, row := range renderSwitchRows(items) {
+	for i, row := range rows {
 		fmt.Fprintf(&buf, "%d\t%s\n", items[i].Index, row)
 	}
-	return []byte(buf.String())
+	return header, []byte(buf.String())
 }
 
 func initialFzfPosition(items []worktree.Worktree) int {
 	for i, item := range items {
 		if item.IsCurrent {
-			return len(items) - i
+			return i + 1
 		}
 	}
 	return 1

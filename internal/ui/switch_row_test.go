@@ -64,7 +64,7 @@ func TestSwitchCandidatesKeepsEverythingWhenAllAreFinished(t *testing.T) {
 	}
 }
 
-func TestFormatSwitchRowShowsPlainStatusAgeAndShortPath(t *testing.T) {
+func TestFormatSwitchRowPutsDirectoryFirstAndBranchLast(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	item := worktree.Worktree{
 		Index:       3,
@@ -75,16 +75,35 @@ func TestFormatSwitchRowShowsPlainStatusAgeAndShortPath(t *testing.T) {
 		LastUsedAt:  now.Add(-2 * 24 * time.Hour).UnixNano(),
 	}
 
-	got := StripAnsi(formatSwitchRow(item, switchLayoutFor([]worktree.Worktree{item}), now, "/home/me"))
+	got := StripAnsi(formatSwitchRow(item, switchLayoutFor([]worktree.Worktree{item}, now, "/home/me"), now, "/home/me"))
 
-	for _, want := range []string{"3", "feat/a", "3 commits not merged", "2d ago", "~/.codex/worktrees/runway-a"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("expected %q in row, got %q", want, got)
+	order := []string{"3", "~/.codex/worktrees/runway-a", "3 commits not merged", "2d ago", "feat/a"}
+	pos := -1
+	for _, want := range order {
+		i := strings.Index(got, want)
+		if i <= pos {
+			t.Fatalf("expected %q after previous column in %q", want, got)
 		}
+		pos = i
 	}
 	for _, noise := range []string{"↑", "↓", "[MERGED]", "?"} {
 		if strings.Contains(got, noise) {
 			t.Fatalf("expected no %q symbol in default row, got %q", noise, got)
+		}
+	}
+}
+
+func TestSwitchHeaderAlignsWithRows(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	item := worktree.Worktree{Index: 12, BranchLabel: "feat/a", Path: "/home/me/wt/a", Ahead: 1, LastUsedAt: now.UnixNano()}
+	l := switchLayoutFor([]worktree.Worktree{item}, now, "/home/me")
+
+	header := StripAnsi(switchHeader(l))
+	row := StripAnsi(formatSwitchRow(item, l, now, "/home/me"))
+
+	for _, pair := range [][2]string{{"DIRECTORY", "~/wt/a"}, {"STATUS", "1 commit not merged"}, {"LAST USED", "just now"}, {"BRANCH", "feat/a"}} {
+		if strings.Index(header, pair[0]) != strings.Index(row, pair[1]) {
+			t.Fatalf("expected %s column to line up with %q:\n%s\n%s", pair[0], pair[1], header, row)
 		}
 	}
 }

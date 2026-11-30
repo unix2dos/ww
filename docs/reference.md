@@ -242,9 +242,10 @@ ww
 Without `fzf`, this opens the built-in selector like:
 
 ```text
-   1   feat/search-api      3 commits not merged          2d ago    ~/repo/.worktrees/search-api
-*  2   fix/login-redirect   merged · 2 files uncommitted  5h ago    ~/repo/.worktrees/login-redirect
- ★ 3   main                 4 files uncommitted           just now  ~/repo
+   #   DIRECTORY                          STATUS                        LAST USED  BRANCH
+   1   ~/repo/.worktrees/search-api       3 commits not merged          2d ago     feat/search-api
+*  2   ~/repo/.worktrees/login-redirect   merged · 2 files uncommitted  5h ago     fix/login-redirect
+ ★ 3   ~/repo                             4 files uncommitted           just now   main
 
   1 finished worktree hidden (merged, nothing uncommitted) · ww rm --cleanup
 Use Up/Down (or j/k). Enter to confirm. Esc/Ctrl-C to cancel.
