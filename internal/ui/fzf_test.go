@@ -9,51 +9,39 @@ import (
 	"ww/internal/worktree"
 )
 
-func TestFormatFzfCandidatesIncludesAllColumns(t *testing.T) {
-	got := string(formatFzfCandidates([]worktree.Worktree{
-		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true, IsDirty: true},
-		{Index: 2, BranchLabel: "feat-a", Path: "/repo/.worktrees/feat-a", IsDirty: true},
-	}))
-
-	stripped := StripAnsi(got)
-	// Current row has ★ marker and [CURRENT] tag
-	if !strings.Contains(stripped, "★") {
-		t.Fatalf("expected ★ marker for current worktree, got %q", stripped)
-	}
-	if !strings.Contains(stripped, "[CURRENT]") {
-		t.Fatalf("expected [CURRENT] tag, got %q", stripped)
-	}
-	// Non-current row has space marker
-	lines := strings.Split(strings.TrimSpace(stripped), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("expected two candidates, got %q", stripped)
-	}
-	secondFields := strings.SplitN(lines[1], "\t", 2)
-	if len(secondFields) < 2 || !strings.HasPrefix(secondFields[1], " ") {
-		t.Fatalf("expected space marker for non-current worktree, got %q", lines[1])
-	}
-}
-
-func TestFormatFzfCandidatesPadsFields(t *testing.T) {
-	got := string(formatFzfCandidates([]worktree.Worktree{
+func TestFormatFzfCandidatesPrefixesIndexAndMarksCurrent(t *testing.T) {
+	got := StripAnsi(string(formatFzfCandidates([]worktree.Worktree{
 		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true},
-		{Index: 2, BranchLabel: "codex/current-dirty-status", Path: "/repo/.worktrees/current-dirty-status", IsDirty: true},
-	}))
+		{Index: 4, BranchLabel: "feat-a", Path: "/repo/.worktrees/feat-a", Ahead: 2},
+	})))
 
 	lines := strings.Split(strings.TrimSpace(got), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("expected two candidates, got %q", got)
 	}
-
-	first := strings.Split(lines[0], "\t")
-	second := strings.Split(lines[1], "\t")
-	if len(first) != 6 || len(second) != 6 {
-		t.Fatalf("expected six tab-separated fields, got first=%d second=%d: %q", len(first), len(second), got)
+	if !strings.HasPrefix(lines[0], "1\t★ 1 ") {
+		t.Fatalf("expected index field then ★ for current row, got %q", lines[0])
 	}
+	if !strings.HasPrefix(lines[1], "4\t  4 ") || !strings.Contains(lines[1], "2 commits not merged") || !strings.Contains(lines[1], "/repo/.worktrees/feat-a") {
+		t.Fatalf("expected plain status and path on second row, got %q", lines[1])
+	}
+}
 
-	stripped := StripAnsi(got)
-	if !strings.Contains(stripped, "main") || !strings.Contains(stripped, "codex/current-dirty-status") {
-		t.Fatalf("expected branch names to survive padding, got %q", stripped)
+func TestSelectWorktreeWithFzfHidesFinishedWorktreesAndSaysSo(t *testing.T) {
+	runner := &fakeFzfRunner{lookPath: "/usr/bin/fzf", stdout: []byte("1\tmain\n")}
+
+	_, err := SelectWorktreeWithFzf(context.Background(), []worktree.Worktree{
+		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true},
+		{Index: 2, BranchLabel: "done", Path: "/repo/.worktrees/done", IsMerged: true},
+	}, runner)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(runner.gotStdin, "done") {
+		t.Fatalf("expected finished worktree hidden from fzf, got %q", runner.gotStdin)
+	}
+	if !strings.Contains(strings.Join(runner.gotArgs, " "), "--header=1 finished worktree hidden (merged, nothing uncommitted) · ww rm --cleanup") {
+		t.Fatalf("expected header explaining hidden worktree, args=%q", runner.gotArgs)
 	}
 }
 
@@ -126,74 +114,6 @@ func TestSelectWorktreeWithFzfReturnsErrSelectionCanceled(t *testing.T) {
 	}
 }
 
-func TestFormatFzfCandidatesShowsFileChanges(t *testing.T) {
-	got := string(formatFzfCandidates([]worktree.Worktree{
-		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true, Staged: 2, Unstaged: 1},
-		{Index: 2, BranchLabel: "feat-a", Path: "/wt/feat-a", Untracked: 3},
-	}))
-
-	stripped := StripAnsi(got)
-	if !strings.Contains(stripped, "+2 ~1") {
-		t.Fatalf("expected staged/unstaged counts in fzf output, got %q", stripped)
-	}
-	if !strings.Contains(stripped, "?3") {
-		t.Fatalf("expected untracked count in fzf output, got %q", stripped)
-	}
-}
-
-func TestFormatFzfCandidatesShowsMergedTagAndDimsBranchPath(t *testing.T) {
-	got := string(formatFzfCandidates([]worktree.Worktree{
-		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true},
-		{Index: 2, BranchLabel: "fix/typo", Path: "/wt/fix-typo", IsMerged: true},
-	}))
-
-	if !strings.Contains(got, "[MERGED]") {
-		t.Fatalf("expected [MERGED] in fzf output, got %q", got)
-	}
-	if !strings.Contains(got, "[CURRENT]") {
-		t.Fatalf("expected [CURRENT] in fzf output, got %q", got)
-	}
-	// Merged row branch and path should be dimmed (ANSI dim = \x1b[2m)
-	if !strings.Contains(got, "\x1b[2mfix/typo\x1b[0m") {
-		t.Fatalf("expected dimmed branch for merged worktree, got %q", got)
-	}
-	if !strings.Contains(got, "\x1b[2m/wt/fix-typo\x1b[0m") {
-		t.Fatalf("expected dimmed path for merged worktree, got %q", got)
-	}
-}
-
-func TestFormatFzfCandidatesShowsAheadBehind(t *testing.T) {
-	got := string(formatFzfCandidates([]worktree.Worktree{
-		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true},
-		{Index: 2, BranchLabel: "feat-a", Path: "/wt/feat-a", Ahead: 3, Behind: 1},
-	}))
-
-	stripped := StripAnsi(got)
-	if !strings.Contains(stripped, "↑3") {
-		t.Fatalf("expected ahead count in fzf output, got %q", stripped)
-	}
-	if !strings.Contains(stripped, "↓1") {
-		t.Fatalf("expected behind count in fzf output, got %q", stripped)
-	}
-}
-
-func TestFormatFzfCandidatesHidesAheadBehindForMergedWorktrees(t *testing.T) {
-	got := string(formatFzfCandidates([]worktree.Worktree{
-		{Index: 1, BranchLabel: "fix/merged", Path: "/wt/fix-merged", IsMerged: true, Ahead: 5, Behind: 3},
-		{Index: 2, BranchLabel: "feat-open", Path: "/wt/feat-open", Ahead: 2, Behind: 1},
-	}))
-
-	stripped := StripAnsi(got)
-	for _, line := range strings.Split(stripped, "\n") {
-		if strings.Contains(line, "fix/merged") && (strings.Contains(line, "↑5") || strings.Contains(line, "↓3")) {
-			t.Fatalf("expected merged fzf row to hide ahead/behind, got line %q in output %q", line, stripped)
-		}
-	}
-	if !strings.Contains(stripped, "feat-open") || !strings.Contains(stripped, "↑2 ↓1") {
-		t.Fatalf("expected open fzf row to keep ahead/behind, got %q", stripped)
-	}
-}
-
 type fakeFzfRunner struct {
 	lookPath    string
 	lookPathErr error
@@ -201,6 +121,7 @@ type fakeFzfRunner struct {
 	stderr      []byte
 	err         error
 	gotArgs     []string
+	gotStdin    string
 }
 
 func (f fakeFzfRunner) LookPath(string) (string, error) {
@@ -209,6 +130,7 @@ func (f fakeFzfRunner) LookPath(string) (string, error) {
 
 func (f *fakeFzfRunner) Run(_ context.Context, _ string, stdin []byte, args ...string) ([]byte, []byte, error) {
 	f.gotArgs = append([]string(nil), args...)
+	f.gotStdin = string(stdin)
 	return append([]byte(nil), f.stdout...), append([]byte(nil), f.stderr...), f.err
 }
 

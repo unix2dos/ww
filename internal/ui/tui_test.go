@@ -16,7 +16,7 @@ func TestRenderTUIShowsActiveAndCurrentMarkers(t *testing.T) {
 	RenderTUI(&buf, []worktree.Worktree{
 		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true, IsDirty: true, Staged: 1},
 		{Index: 2, BranchLabel: "feat-a", Path: "/repo/.worktrees/feat-a", Ahead: 3},
-	}, 1)
+	}, 1, 0)
 
 	got := strings.ReplaceAll(buf.String(), "\x1b[H\x1b[2J", "")
 	stripped := StripAnsi(got)

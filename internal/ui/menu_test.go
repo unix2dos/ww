@@ -8,40 +8,14 @@ import (
 	"ww/internal/worktree"
 )
 
-func TestRenderMenuShowsEnhancedFormat(t *testing.T) {
-	var buf bytes.Buffer
-
-	items := []worktree.Worktree{
-		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true, Staged: 3, Unstaged: 1, Untracked: 2, Ahead: 2, IsDirty: true},
-		{Index: 2, BranchLabel: "feat-a", Path: "/repo/.worktrees/feat-a", Staged: 1, Untracked: 1, Ahead: 5, Behind: 3, IsDirty: true},
-		{Index: 3, BranchLabel: "fix/typo", Path: "/repo/.worktrees/fix-typo", IsMerged: true},
-	}
-
-	RenderMenu(&buf, items)
-	got := buf.String()
-
-	// Current worktree has ★ marker
-	if !strings.Contains(got, "★") {
-		t.Fatalf("expected ★ marker for current worktree, got %q", got)
-	}
-
-	// Prompt uses Select [1-N]
-	if !strings.Contains(got, "Select [1-3]>") {
-		t.Fatalf("expected 'Select [1-3]>' prompt, got %q", got)
-	}
-}
-
-func TestRenderMenuShowsSummaryWithSafeToRemove(t *testing.T) {
-	var buf bytes.Buffer
-
+func TestFormatSummaryShowsSummaryWithSafeToRemove(t *testing.T) {
 	items := []worktree.Worktree{
 		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true},
 		{Index: 2, BranchLabel: "fix/typo", Path: "/wt/fix-typo", IsMerged: true},
 		{Index: 3, BranchLabel: "feat-a", Path: "/wt/feat-a", Ahead: 5},
 	}
 
-	RenderMenu(&buf, items)
-	got := buf.String()
+	got := FormatSummary(items)
 
 	if !strings.Contains(got, "3 worktrees") {
 		t.Fatalf("expected '3 worktrees' in summary, got %q", got)
@@ -54,16 +28,13 @@ func TestRenderMenuShowsSummaryWithSafeToRemove(t *testing.T) {
 	}
 }
 
-func TestRenderMenuSummaryOmitsSafeToRemoveWhenNone(t *testing.T) {
-	var buf bytes.Buffer
-
+func TestFormatSummarySummaryOmitsSafeToRemoveWhenNone(t *testing.T) {
 	items := []worktree.Worktree{
 		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true},
 		{Index: 2, BranchLabel: "feat-a", Path: "/wt/feat-a", Ahead: 5},
 	}
 
-	RenderMenu(&buf, items)
-	got := buf.String()
+	got := FormatSummary(items)
 
 	if !strings.Contains(got, "2 worktrees") {
 		t.Fatalf("expected '2 worktrees' in summary, got %q", got)
@@ -73,15 +44,12 @@ func TestRenderMenuSummaryOmitsSafeToRemoveWhenNone(t *testing.T) {
 	}
 }
 
-func TestRenderMenuSingularWorktree(t *testing.T) {
-	var buf bytes.Buffer
-
+func TestFormatSummarySingularWorktree(t *testing.T) {
 	items := []worktree.Worktree{
 		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true},
 	}
 
-	RenderMenu(&buf, items)
-	got := buf.String()
+	got := FormatSummary(items)
 
 	if !strings.Contains(got, "1 worktree") {
 		t.Fatalf("expected '1 worktree' (singular), got %q", got)
@@ -92,17 +60,14 @@ func TestRenderMenuSingularWorktree(t *testing.T) {
 	}
 }
 
-func TestRenderMenuSummaryRecommendsCleanupForMultipleSafeWorktrees(t *testing.T) {
-	var buf bytes.Buffer
-
+func TestFormatSummarySummaryRecommendsCleanupForMultipleSafeWorktrees(t *testing.T) {
 	items := []worktree.Worktree{
 		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true},
 		{Index: 2, BranchLabel: "fix/typo", Path: "/wt/fix-typo", IsMerged: true},
 		{Index: 3, BranchLabel: "fix/other", Path: "/wt/fix-other", IsMerged: true},
 	}
 
-	RenderMenu(&buf, items)
-	got := buf.String()
+	got := FormatSummary(items)
 
 	if !strings.Contains(got, "2 safe to remove") {
 		t.Fatalf("expected '2 safe to remove' in summary, got %q", got)
@@ -115,39 +80,16 @@ func TestRenderMenuSummaryRecommendsCleanupForMultipleSafeWorktrees(t *testing.T
 	}
 }
 
-func TestRenderMenuMergedWithDirtyNotSafeToRemove(t *testing.T) {
-	var buf bytes.Buffer
-
+func TestFormatSummaryMergedWithDirtyNotSafeToRemove(t *testing.T) {
 	items := []worktree.Worktree{
 		{Index: 1, BranchLabel: "main", Path: "/repo", IsCurrent: true},
 		{Index: 2, BranchLabel: "fix/typo", Path: "/wt/fix-typo", IsMerged: true, IsDirty: true, Unstaged: 2},
 	}
 
-	RenderMenu(&buf, items)
-	got := buf.String()
+	got := FormatSummary(items)
 
 	if strings.Contains(got, "safe to remove") {
 		t.Fatalf("merged+dirty should not be safe to remove, got %q", got)
-	}
-}
-
-func TestRenderMenuHidesAheadBehindForMergedWorktrees(t *testing.T) {
-	var buf bytes.Buffer
-
-	items := []worktree.Worktree{
-		{Index: 1, BranchLabel: "fix/merged", Path: "/wt/fix-merged", IsMerged: true, Ahead: 5, Behind: 3},
-		{Index: 2, BranchLabel: "feat-open", Path: "/wt/feat-open", Ahead: 2, Behind: 1},
-	}
-
-	RenderMenu(&buf, items)
-	stripped := StripAnsi(buf.String())
-	for _, line := range strings.Split(stripped, "\n") {
-		if strings.Contains(line, "fix/merged") && (strings.Contains(line, "↑5") || strings.Contains(line, "↓3")) {
-			t.Fatalf("expected merged menu row to hide ahead/behind, got line %q in output %q", line, stripped)
-		}
-	}
-	if !strings.Contains(stripped, "feat-open") || !strings.Contains(stripped, "↑2 ↓1") {
-		t.Fatalf("expected open menu row to keep ahead/behind, got %q", stripped)
 	}
 }
 

@@ -48,16 +48,19 @@ func (OSRawMode) Prepare(in io.Reader) (func(), error) {
 	}, nil
 }
 
-func RenderTUI(w io.Writer, items []worktree.Worktree, active int) {
+func RenderTUI(w io.Writer, items []worktree.Worktree, active int, hidden int) {
 	fmt.Fprint(w, "\x1b[H\x1b[2J")
-	branchWidth := HumanBranchWidth(items)
-	abWidth := aheadBehindWidth(items)
-	fcWidth := fileChangesWidth(items)
-	for i, item := range items {
-		fmt.Fprintln(w, formatTUIRow(item, i == active, branchWidth, abWidth, fcWidth))
+	for i, row := range renderSwitchRows(items) {
+		prefix := " "
+		if i == active {
+			prefix = "*"
+		}
+		fmt.Fprintln(w, prefix+row)
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "  "+FormatSummary(items))
+	if note := hiddenFinishedNote(hidden); note != "" {
+		fmt.Fprintln(w, "  "+Dim(note))
+	}
 	fmt.Fprint(w, "Use Up/Down (or j/k). Enter to confirm. Esc/Ctrl-C to cancel.")
 }
 
@@ -75,11 +78,12 @@ func SelectWorktreeWithTUI(in io.Reader, out io.Writer, items []worktree.Worktre
 	}
 	defer restore()
 
+	items, hidden := switchCandidates(items)
 	reader := bufio.NewReader(in)
 	active := initialActiveIndex(items)
 
 	for {
-		RenderTUI(out, items, active)
+		RenderTUI(out, items, active, hidden)
 
 		key, err := readTUIKey(reader)
 		if err != nil {

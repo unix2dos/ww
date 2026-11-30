@@ -1,0 +1,110 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"ww/internal/worktree"
+)
+
+func TestSwitchStatusSaysWhatNeedsAttention(t *testing.T) {
+	cases := []struct {
+		name string
+		item worktree.Worktree
+		want string
+	}{
+		{"unmerged commits", worktree.Worktree{Ahead: 3, Behind: 223}, "3 commits not merged"},
+		{"one unmerged commit", worktree.Worktree{Ahead: 1}, "1 commit not merged"},
+		{"merged but files left", worktree.Worktree{IsMerged: true, Staged: 1, Unstaged: 2, Untracked: 3}, "merged · 6 files uncommitted"},
+		{"merged with one new file", worktree.Worktree{IsMerged: true, Untracked: 1}, "merged · 1 file uncommitted"},
+		{"unmerged and dirty", worktree.Worktree{Ahead: 2, Unstaged: 1}, "2 commits not merged · 1 file uncommitted"},
+		{"only uncommitted files", worktree.Worktree{Untracked: 65, Unstaged: 4, Staged: 1}, "70 files uncommitted"},
+		{"dirty without counts", worktree.Worktree{IsDirty: true}, "uncommitted changes"},
+		{"merged and clean", worktree.Worktree{IsMerged: true}, "merged, nothing left"},
+		{"fresh branch", worktree.Worktree{}, "no new commits"},
+		{"detached label", worktree.Worktree{StatusLabel: "[IDLE]"}, "[IDLE]"},
+	}
+	for _, tc := range cases {
+		if got := StripAnsi(SwitchStatus(tc.item)); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSwitchCandidatesHidesFinishedWorktrees(t *testing.T) {
+	items := []worktree.Worktree{
+		{Index: 1, BranchLabel: "main", IsCurrent: true, IsMerged: true},
+		{Index: 2, BranchLabel: "done", IsMerged: true},
+		{Index: 3, BranchLabel: "done-but-dirty", IsMerged: true, Untracked: 1},
+		{Index: 4, BranchLabel: "open", Ahead: 1},
+	}
+
+	shown, hidden := switchCandidates(items)
+
+	if hidden != 1 {
+		t.Fatalf("expected 1 hidden worktree, got %d", hidden)
+	}
+	var labels []string
+	for _, item := range shown {
+		labels = append(labels, item.BranchLabel)
+	}
+	if strings.Join(labels, ",") != "main,done-but-dirty,open" {
+		t.Fatalf("expected current, dirty and open worktrees kept in index order, got %v", labels)
+	}
+}
+
+func TestSwitchCandidatesKeepsEverythingWhenAllAreFinished(t *testing.T) {
+	items := []worktree.Worktree{{Index: 1, BranchLabel: "done", IsMerged: true}}
+
+	shown, hidden := switchCandidates(items)
+
+	if len(shown) != 1 || hidden != 0 {
+		t.Fatalf("expected nothing hidden when it would leave no choices, got shown=%v hidden=%d", shown, hidden)
+	}
+}
+
+func TestFormatSwitchRowShowsPlainStatusAgeAndShortPath(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	item := worktree.Worktree{
+		Index:       3,
+		BranchLabel: "feat/a",
+		Path:        "/home/me/.codex/worktrees/runway-a",
+		Ahead:       3,
+		Behind:      223,
+		LastUsedAt:  now.Add(-2 * 24 * time.Hour).UnixNano(),
+	}
+
+	got := StripAnsi(formatSwitchRow(item, switchLayoutFor([]worktree.Worktree{item}), now, "/home/me"))
+
+	for _, want := range []string{"3", "feat/a", "3 commits not merged", "2d ago", "~/.codex/worktrees/runway-a"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in row, got %q", want, got)
+		}
+	}
+	for _, noise := range []string{"↑", "↓", "[MERGED]", "?"} {
+		if strings.Contains(got, noise) {
+			t.Fatalf("expected no %q symbol in default row, got %q", noise, got)
+		}
+	}
+}
+
+func TestRelativeAge(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	cases := map[time.Duration]string{
+		30 * time.Second:     "just now",
+		5 * time.Minute:      "5m ago",
+		3 * time.Hour:        "3h ago",
+		2 * 24 * time.Hour:   "2d ago",
+		15 * 24 * time.Hour:  "2w ago",
+		100 * 24 * time.Hour: "3mo ago",
+	}
+	for ago, want := range cases {
+		if got := relativeAge(now.Add(-ago).UnixNano(), now); got != want {
+			t.Errorf("%v: got %q, want %q", ago, got, want)
+		}
+	}
+	if got := relativeAge(0, now); got != "" {
+		t.Errorf("never used: got %q, want empty", got)
+	}
+}
