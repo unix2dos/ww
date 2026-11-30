@@ -170,6 +170,43 @@ func TestListWorktreesAnnotatesDirtyState(t *testing.T) {
 	}
 }
 
+func TestListWorktreesSkipsWorktreeWithBrokenGitLink(t *testing.T) {
+	brokenStatus := key("git", "-C", "/elsewhere/broken", "status", "--porcelain", "--", ".", ":(exclude).worktrees")
+	runner := fakeRunner{
+		outputs: map[string]string{
+			key("git", "rev-parse", "--show-toplevel"):                                   "/repo/worktrees/current\n",
+			key("git", "-C", "/repo/worktrees/current", "rev-parse", "--git-common-dir"): "/repo/.git\n",
+			key("git", "-C", "/repo/worktrees/current", "worktree", "list", "--porcelain", "-z"): strings.Join([]string{
+				"worktree /repo/worktrees/current",
+				"HEAD 1111111",
+				"branch refs/heads/main",
+				"",
+				"worktree /elsewhere/broken",
+				"HEAD 2222222",
+				"branch refs/heads/feat-broken",
+				"",
+				"worktree /repo/.worktrees/feat-a",
+				"HEAD 3333333",
+				"branch refs/heads/feat-a",
+				"",
+			}, "\x00"),
+		},
+		errors: map[string]error{brokenStatus: errCommand("exit status 128")},
+		stderr: map[string]string{brokenStatus: "fatal: not a git repository: /old/repo/.git/worktrees/broken\n"},
+	}
+
+	_, got, skipped, err := ListWorktrees(context.Background(), runner)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 2 || got[0].Path != "/repo/worktrees/current" || got[1].Path != "/repo/.worktrees/feat-a" {
+		t.Fatalf("expected broken worktree skipped, got %#v", got)
+	}
+	if skipped != 1 {
+		t.Fatalf("expected 1 skipped worktree, got %d", skipped)
+	}
+}
+
 func TestCurrentRepoKeyReturnsCanonicalGitCommonDir(t *testing.T) {
 	runner := fakeRunner{
 		outputs: map[string]string{

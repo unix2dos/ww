@@ -65,15 +65,22 @@ func ListWorktrees(ctx context.Context, runner Runner) (string, []worktree.Workt
 	// IsDirty is set here as a baseline. AnnotateExtendedStatus (called separately,
 	// best-effort) re-derives it from detailed file change counts. The duplication is
 	// intentional: if AnnotateExtendedStatus fails or is skipped, IsDirty is still correct.
-	for i := range items {
-		dirty, err := worktreeDirty(ctx, runner, items[i].Path)
+	usable := items[:0]
+	for _, wt := range items {
+		dirty, err := worktreeDirty(ctx, runner, wt.Path)
+		if errors.Is(err, ErrNotGitRepository) {
+			// Broken .git link (e.g. the main repo moved); skip it instead of failing the whole list.
+			prunableCount++
+			continue
+		}
 		if err != nil {
 			return "", nil, 0, err
 		}
-		items[i].IsDirty = dirty
+		wt.IsDirty = dirty
+		usable = append(usable, wt)
 	}
 
-	return repoKey, items, prunableCount, nil
+	return repoKey, usable, prunableCount, nil
 }
 
 func CurrentRepoKey(ctx context.Context, runner Runner) (string, error) {

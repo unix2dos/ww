@@ -1005,7 +1005,7 @@ func orderedWorktrees(ctx context.Context, deps Deps) (string, []worktree.Worktr
 	}
 	var prunableWarn error
 	if prunableCount > 0 {
-		prunableWarn = fmt.Errorf("warning: skipped %d prunable worktree(s) with missing directories, run 'git worktree prune' to clean up", prunableCount)
+		prunableWarn = fmt.Errorf("warning: skipped %d unusable worktree(s) (missing directory or broken .git link), run 'git worktree prune' or 'git worktree repair' to clean up", prunableCount)
 	}
 	metadata, err := deps.LoadWorktreeMetadata(ctx, repoKey)
 	if err != nil {
