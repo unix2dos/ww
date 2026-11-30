@@ -242,10 +242,10 @@ ww
 Without `fzf`, this opens the built-in selector like:
 
 ```text
-   #   DIRECTORY                          STATUS                        LAST USED  BRANCH
-   1   ~/repo/.worktrees/search-api       3 commits not merged          2d ago     feat/search-api
-*  2   ~/repo/.worktrees/login-redirect   merged · 2 files uncommitted  5h ago     fix/login-redirect
- ★ 3   ~/repo                             4 files uncommitted           just now   main
+   #   DIRECTORY                         STATUS                                         ACTIVE    BRANCH
+   1   ~/repo/.worktrees/search-api      3 commits not merged                           2d ago    feat/search-api
+*  2   ~/repo/.worktrees/login-redirect  merged into origin/main · 2 files uncommitted  5h ago    fix/login-redirect
+ ★ 3   ~/repo                            1 commit not pushed                            just now  main
 
   1 finished worktree hidden (merged, nothing uncommitted) · ww rm --cleanup
 Use Up/Down (or j/k). Enter to confirm. Esc/Ctrl-C to cancel.
@@ -255,10 +255,13 @@ Move with arrow keys and press Enter to switch. The selector starts on the activ
 
 Each row says in words what needs attention, instead of raw counters:
 
-- `N commits not merged`: work that has not landed on the base branch (local or `origin`) yet
+- `N commits not merged`: work that has not landed on `origin/main` (the remote base branch) yet
+- `N commits not pushed`: shown for the base branch itself, commits on your local `main` that `origin/main` does not have
 - `N files uncommitted`: staged, modified, or new files in the directory
-- `merged · N files uncommitted`: the branch landed, but files are still sitting in the directory; check them before removing it
+- `merged into origin/main · N files uncommitted`: the branch landed, but files are still sitting in the directory; check them before removing it
 - `no new commits`: a fresh branch with nothing on it yet
+
+`ACTIVE` is the latest sign of work in that worktree: the later of your last switch into it with `ww` and its last commit.
 
 Worktrees that are merged and have nothing uncommitted are finished, so the picker hides them and says how many it hid. They still work with `ww <index>` or `ww switch <name>`, and `ww rm --cleanup` removes them. Use `ww list` for the detailed view with ahead/behind and staged/modified/untracked counts.
 

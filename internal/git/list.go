@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"ww/internal/worktree"
 )
@@ -174,6 +176,7 @@ func AnnotateExtendedStatus(ctx context.Context, runner Runner, items []worktree
 			item.Unstaged = unstaged
 			item.Untracked = untracked
 			item.IsDirty = staged+unstaged+untracked > 0
+			item.LastCommitAt = lastCommitAt(ctx, runner, item.Path)
 
 			// Branch-level checks: skip for detached HEAD and the base branch itself
 			if item.IsDetached || item.BranchLabel == baseBranch || item.BranchRef == "" {
@@ -215,4 +218,17 @@ func AnnotateExtendedStatus(ctx context.Context, runner Runner, items []worktree
 		}
 	}
 	return nil
+}
+
+// lastCommitAt returns HEAD's commit time in unix nanoseconds, or 0 when it cannot be read.
+func lastCommitAt(ctx context.Context, runner Runner, path string) int64 {
+	out, _, err := runner.Run(ctx, "git", "-C", path, "log", "-1", "--format=%ct")
+	if err != nil {
+		return 0
+	}
+	secs, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return secs * int64(time.Second)
 }

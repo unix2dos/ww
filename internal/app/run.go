@@ -310,6 +310,15 @@ func annotateExtendedStatusBestEffort(ctx context.Context, deps Deps, items []wo
 		return ""
 	}
 	_ = deps.AnnotateExtendedStatus(ctx, items, statusBase.Ref)
+	label := statusBase.Ref
+	if label == "origin/HEAD" {
+		if branch, err := deps.DefaultBranch(ctx); err == nil && branch != "" {
+			label = "origin/" + branch
+		}
+	}
+	for i := range items {
+		items[i].BaseLabel = label
+	}
 	return statusBase.Ref
 }
 

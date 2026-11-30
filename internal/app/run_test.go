@@ -1758,6 +1758,33 @@ func TestRunSwitchPathInteractiveSelectionPrefersFzfWhenAvailable(t *testing.T) 
 	}
 }
 
+func TestRunSwitchPathLabelsItemsWithReadableBase(t *testing.T) {
+	var fzfItems []worktree.Worktree
+	deps := fakeDeps{
+		repoKey:       "/repo/.git",
+		touched:       &touchRecord{},
+		defaultBranch: "main",
+		statusBase:    git.StatusBase{Ref: "origin/HEAD"},
+		fzfItems:      &fzfItems,
+		worktrees: []worktree.Worktree{
+			{Path: "/repo", BranchLabel: "main", IsCurrent: true},
+			{Path: "/repo/.worktrees/alpha", BranchLabel: "alpha"},
+		},
+		fzfSelected: worktree.Worktree{Path: "/repo/.worktrees/alpha", BranchLabel: "alpha"},
+	}
+
+	Run(context.Background(), nil, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, deps)
+
+	if len(fzfItems) != 2 {
+		t.Fatalf("expected fzf items, got %#v", fzfItems)
+	}
+	for _, item := range fzfItems {
+		if item.BaseLabel != "origin/main" {
+			t.Fatalf("expected origin/HEAD shown as origin/main, got %q", item.BaseLabel)
+		}
+	}
+}
+
 func TestRunSwitchPathInteractiveSelectionShowsIdleDetachedTemporary(t *testing.T) {
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}

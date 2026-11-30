@@ -24,6 +24,10 @@ func TestSwitchStatusSaysWhatNeedsAttention(t *testing.T) {
 		{"merged and clean", worktree.Worktree{IsMerged: true}, "merged, nothing left"},
 		{"fresh branch", worktree.Worktree{}, "no new commits"},
 		{"detached label", worktree.Worktree{StatusLabel: "[IDLE]"}, "[IDLE]"},
+		{"merged names the base", worktree.Worktree{IsMerged: true, Untracked: 2, BaseLabel: "origin/main"}, "merged into origin/main · 2 files uncommitted"},
+		{"merged clean names the base", worktree.Worktree{IsMerged: true, BaseLabel: "origin/main"}, "merged into origin/main, nothing left"},
+		{"base branch ahead is unpushed", worktree.Worktree{BranchLabel: "main", Ahead: 1, BaseLabel: "origin/main"}, "1 commit not pushed"},
+		{"base branch in sync", worktree.Worktree{BranchLabel: "main", IsMerged: true, BaseLabel: "origin/main"}, "base branch"},
 	}
 	for _, tc := range cases {
 		if got := StripAnsi(SwitchStatus(tc.item)); got != tc.want {
@@ -101,10 +105,32 @@ func TestSwitchHeaderAlignsWithRows(t *testing.T) {
 	header := StripAnsi(switchHeader(l))
 	row := StripAnsi(formatSwitchRow(item, l, now, "/home/me"))
 
-	for _, pair := range [][2]string{{"DIRECTORY", "~/wt/a"}, {"STATUS", "1 commit not merged"}, {"LAST USED", "just now"}, {"BRANCH", "feat/a"}} {
+	for _, pair := range [][2]string{{"DIRECTORY", "~/wt/a"}, {"STATUS", "1 commit not merged"}, {"ACTIVE", "just now"}, {"BRANCH", "feat/a"}} {
 		if strings.Index(header, pair[0]) != strings.Index(row, pair[1]) {
 			t.Fatalf("expected %s column to line up with %q:\n%s\n%s", pair[0], pair[1], header, row)
 		}
+	}
+}
+
+func TestSwitchCandidatesNeverHidesBaseBranch(t *testing.T) {
+	items := []worktree.Worktree{
+		{Index: 1, BranchLabel: "feat", IsCurrent: true, Ahead: 1, BaseLabel: "origin/main"},
+		{Index: 2, BranchLabel: "main", IsMerged: true, BaseLabel: "origin/main"},
+	}
+
+	if _, hidden := switchCandidates(items); hidden != 0 {
+		t.Fatalf("expected base branch worktree to stay visible, hidden=%d", hidden)
+	}
+}
+
+func TestActiveUsesLaterOfVisitAndCommit(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	item := worktree.Worktree{
+		LastUsedAt:   now.Add(-10 * 24 * time.Hour).UnixNano(),
+		LastCommitAt: now.Add(-3 * time.Hour).UnixNano(),
+	}
+	if got := relativeAge(activeAt(item), now); got != "3h ago" {
+		t.Fatalf("expected latest activity from commit time, got %q", got)
 	}
 }
 

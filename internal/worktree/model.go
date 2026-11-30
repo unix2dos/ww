@@ -22,4 +22,7 @@ type Worktree struct {
 	Staged    int
 	Unstaged  int
 	Untracked int
+
+	LastCommitAt int64  // unix nanoseconds of HEAD's commit; 0 if unknown
+	BaseLabel    string // readable merge base for display, e.g. "origin/main"
 }

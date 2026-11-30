@@ -23,10 +23,20 @@ func SwitchStatus(item worktree.Worktree) string {
 		uncommitted = "uncommitted changes"
 	}
 
+	baseBranch := strings.TrimPrefix(item.BaseLabel, "origin/")
+	isBase := item.BaseLabel != "" && item.BranchLabel == baseBranch
+	merged := "merged"
+	if item.BaseLabel != "" {
+		merged = "merged into " + item.BaseLabel
+	}
+
 	work := ""
 	switch {
+	case isBase && item.Ahead > 0:
+		work = plural(item.Ahead, "commit") + " not pushed"
+	case isBase:
 	case item.IsMerged:
-		work = "merged"
+		work = merged
 	case item.Ahead > 0:
 		work = plural(item.Ahead, "commit") + " not merged"
 	case item.StatusLabel != "":
@@ -38,10 +48,12 @@ func SwitchStatus(item worktree.Worktree) string {
 		return Yellow(work + " · " + uncommitted)
 	case uncommitted != "":
 		return Yellow(uncommitted)
-	case item.IsMerged:
-		return Dim("merged, nothing left")
+	case item.IsMerged && !isBase:
+		return Dim(work + ", nothing left")
 	case work != "":
 		return work
+	case isBase:
+		return Dim("base branch")
 	default:
 		return Dim("no new commits")
 	}
@@ -49,8 +61,14 @@ func SwitchStatus(item worktree.Worktree) string {
 
 // isFinished reports a worktree whose work is merged and has nothing left on disk.
 func isFinished(item worktree.Worktree) bool {
-	return item.IsMerged && !item.IsCurrent && !item.IsDirty &&
+	isBase := item.BaseLabel != "" && item.BranchLabel == strings.TrimPrefix(item.BaseLabel, "origin/")
+	return item.IsMerged && !isBase && !item.IsCurrent && !item.IsDirty &&
 		item.Staged+item.Unstaged+item.Untracked == 0
+}
+
+// activeAt is the latest sign of work: a ww visit or the last commit.
+func activeAt(item worktree.Worktree) int64 {
+	return max(item.LastUsedAt, item.LastCommitAt)
 }
 
 // switchCandidates hides finished worktrees from the picker, keeping index order.
@@ -86,7 +104,7 @@ type switchLayout struct {
 const (
 	switchDirHeader    = "DIRECTORY"
 	switchStatusHeader = "STATUS"
-	switchAgeHeader    = "LAST USED"
+	switchAgeHeader    = "ACTIVE"
 	switchBranchHeader = "BRANCH"
 )
 
@@ -95,7 +113,7 @@ func switchLayoutFor(items []worktree.Worktree, now time.Time, home string) swit
 	for _, item := range items {
 		l.dir = max(l.dir, len(shortenHome(item.Path, home)))
 		l.status = max(l.status, len(StripAnsi(SwitchStatus(item))))
-		l.age = max(l.age, len(relativeAge(item.LastUsedAt, now)))
+		l.age = max(l.age, len(relativeAge(activeAt(item), now)))
 	}
 	return l
 }
@@ -111,7 +129,7 @@ func formatSwitchRow(item worktree.Worktree, l switchLayout, now time.Time, home
 		item.Index,
 		PadRight(shortenHome(item.Path, home), l.dir),
 		PadRight(SwitchStatus(item), l.status),
-		PadRight(Dim(relativeAge(item.LastUsedAt, now)), l.age),
+		PadRight(Dim(relativeAge(activeAt(item), now)), l.age),
 		item.BranchLabel,
 	)
 }

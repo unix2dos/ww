@@ -296,6 +296,8 @@ func TestAnnotateExtendedStatusPopulatesAllFields(t *testing.T) {
 			key("git", "-C", "/repo/.worktrees/feat-a", "rev-list", "--left-right", "--count", "feat-a...main"): "3\t1\n",
 			// BranchMergedIntoBase for worktree 2
 			key("git", "-C", "/repo/.worktrees/feat-a", "branch", "--format=%(refname:short)", "--merged", "main"): "main\n",
+			// Last commit time for worktree 2
+			key("git", "-C", "/repo/.worktrees/feat-a", "log", "-1", "--format=%ct"): "1700000000\n",
 		},
 	}
 
@@ -329,6 +331,12 @@ func TestAnnotateExtendedStatusPopulatesAllFields(t *testing.T) {
 	}
 	if items[1].IsDirty != true {
 		t.Fatal("expected feat-a IsDirty=true")
+	}
+	if items[1].LastCommitAt != 1700000000*int64(1e9) {
+		t.Fatalf("expected feat-a last commit time in nanoseconds, got %d", items[1].LastCommitAt)
+	}
+	if items[0].LastCommitAt != 0 {
+		t.Fatalf("expected unknown commit time to stay 0, got %d", items[0].LastCommitAt)
 	}
 }
 
