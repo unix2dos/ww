@@ -108,7 +108,7 @@ type GCResult struct {
 // unless DryRun is set, removes the matches. Dirty worktrees are skipped
 // unless Force is set; the caller's current worktree is always skipped.
 func GCData(ctx context.Context, deps Deps, opts GCOptions) (GCResult, error) {
-	_, items, metadata, _, err := orderedWorktrees(ctx, deps)
+	_, items, metadata, _, _, err := orderedWorktrees(ctx, deps)
 	if err != nil {
 		return GCResult{}, err
 	}
@@ -261,7 +261,7 @@ func RemoveData(ctx context.Context, deps Deps, opts RemoveOptions) (RemoveResul
 		}
 	}
 
-	_, items, _, _, err := orderedWorktrees(ctx, deps)
+	_, items, _, _, _, err := orderedWorktrees(ctx, deps)
 	if err != nil {
 		return RemoveResult{}, err
 	}
@@ -350,7 +350,7 @@ func SwitchPathData(ctx context.Context, deps Deps, target string) (SwitchPathRe
 		}
 	}
 
-	repoKey, items, _, _, err := orderedWorktrees(ctx, deps)
+	repoKey, items, _, _, _, err := orderedWorktrees(ctx, deps)
 	if err != nil {
 		return SwitchPathResult{}, err
 	}
@@ -574,7 +574,7 @@ func syncIgnoredAsWarnings(ctx context.Context, repoKey, newPath string, dryRun 
 // MCP callers can surface it via the envelope's `warnings` array.
 func ListData(ctx context.Context, deps Deps, opts ListOptions) ([]WorktreeView, error, error) {
 	_ = opts
-	_, items, metadata, warn, err := orderedWorktrees(ctx, deps)
+	_, items, metadata, _, warn, err := orderedWorktrees(ctx, deps)
 	if err != nil {
 		return nil, nil, err
 	}

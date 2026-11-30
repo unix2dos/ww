@@ -29,30 +29,36 @@ func (ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byte,
 	return stdout.Bytes(), stderr.Bytes(), err
 }
 
-func ListWorktrees(ctx context.Context, runner Runner) (string, []worktree.Worktree, int, error) {
+// SkippedWorktrees describes registered worktrees that ListWorktrees could not use.
+type SkippedWorktrees struct {
+	Stale  int      // directory is gone; `git worktree prune` clears the record
+	Broken []string // directory exists but its .git link is broken; needs `git worktree repair`
+}
+
+func ListWorktrees(ctx context.Context, runner Runner) (string, []worktree.Worktree, SkippedWorktrees, error) {
+	var skipped SkippedWorktrees
 	currentPath, repoKey, err := currentRepoContext(ctx, runner)
 	if err != nil {
-		return "", nil, 0, err
+		return "", nil, skipped, err
 	}
 
 	worktreeOut, worktreeErr, err := runner.Run(ctx, "git", "-C", currentPath, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		if isNotGitRepository(err, worktreeOut, worktreeErr) {
-			return "", nil, 0, ErrNotGitRepository
+			return "", nil, skipped, ErrNotGitRepository
 		}
-		return "", nil, 0, fmt.Errorf("git worktree list: %w", err)
+		return "", nil, skipped, fmt.Errorf("git worktree list: %w", err)
 	}
 
 	allItems, err := worktree.ParsePorcelainZ(string(worktreeOut))
 	if err != nil {
-		return "", nil, 0, err
+		return "", nil, skipped, err
 	}
 
-	var prunableCount int
 	items := allItems[:0]
 	for _, wt := range allItems {
 		if wt.IsPrunable {
-			prunableCount++
+			skipped.Stale++
 		} else {
 			items = append(items, wt)
 		}
@@ -70,17 +76,30 @@ func ListWorktrees(ctx context.Context, runner Runner) (string, []worktree.Workt
 		dirty, err := worktreeDirty(ctx, runner, wt.Path)
 		if errors.Is(err, ErrNotGitRepository) {
 			// Broken .git link (e.g. the main repo moved); skip it instead of failing the whole list.
-			prunableCount++
+			skipped.Broken = append(skipped.Broken, wt.Path)
 			continue
 		}
 		if err != nil {
-			return "", nil, 0, err
+			return "", nil, skipped, err
 		}
 		wt.IsDirty = dirty
 		usable = append(usable, wt)
 	}
 
-	return repoKey, usable, prunableCount, nil
+	return repoKey, usable, skipped, nil
+}
+
+// PruneWorktrees clears records of worktrees whose directories no longer exist.
+func PruneWorktrees(ctx context.Context, runner Runner) error {
+	currentPath, repoKey, err := currentRepoContext(ctx, runner)
+	if err != nil {
+		return err
+	}
+	_, errOut, err := runner.Run(ctx, "git", "-C", repositoryRoot(currentPath, repoKey), "worktree", "prune")
+	if err != nil {
+		return commandError("git worktree prune", err, errOut)
+	}
+	return nil
 }
 
 func CurrentRepoKey(ctx context.Context, runner Runner) (string, error) {

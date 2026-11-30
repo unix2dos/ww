@@ -39,7 +39,8 @@ var loadSyncConfigFn = func() (config.Config, error) {
 
 type Deps interface {
 	CurrentRepoKey(ctx context.Context) (string, error)
-	ListWorktrees(ctx context.Context) (string, []worktree.Worktree, int, error)
+	ListWorktrees(ctx context.Context) (string, []worktree.Worktree, git.SkippedWorktrees, error)
+	PruneWorktrees(ctx context.Context) error
 	SelectWorktreeWithFzf(ctx context.Context, items []worktree.Worktree) (worktree.Worktree, error)
 	SelectWorktreeWithTUI(in io.Reader, out io.Writer, items []worktree.Worktree) (worktree.Worktree, error)
 	CreateWorktree(ctx context.Context, name string) (string, error)
@@ -85,8 +86,12 @@ func ensureStore() (*state.Store, error) {
 	return defaultStateStore.store, defaultStateStore.err
 }
 
-func (d RealDeps) ListWorktrees(ctx context.Context) (string, []worktree.Worktree, int, error) {
+func (d RealDeps) ListWorktrees(ctx context.Context) (string, []worktree.Worktree, git.SkippedWorktrees, error) {
 	return git.ListWorktrees(ctx, git.ExecRunner{})
+}
+
+func (d RealDeps) PruneWorktrees(ctx context.Context) error {
+	return git.PruneWorktrees(ctx, git.ExecRunner{})
 }
 
 func (d RealDeps) CurrentRepoKey(ctx context.Context) (string, error) {
@@ -323,7 +328,7 @@ func runSwitchPath(ctx context.Context, args []string, in io.Reader, out io.Writ
 			return 2
 		}
 
-		repoKey, items, _, warn, err := orderedWorktrees(ctx, deps)
+		repoKey, items, _, _, warn, err := orderedWorktrees(ctx, deps)
 		if err != nil {
 			return writeWorktreeError(errOut, err)
 		}
@@ -352,7 +357,7 @@ func runSwitchPath(ctx context.Context, args []string, in io.Reader, out io.Writ
 	}
 
 	if len(args) == 0 {
-		repoKey, items, _, warn, err := orderedWorktrees(ctx, deps)
+		repoKey, items, _, _, warn, err := orderedWorktrees(ctx, deps)
 		if err != nil {
 			return writeWorktreeError(errOut, err)
 		}
@@ -375,7 +380,7 @@ func runSwitchPath(ctx context.Context, args []string, in io.Reader, out io.Writ
 		return 2
 	}
 
-	repoKey, items, _, warn, err := orderedWorktrees(ctx, deps)
+	repoKey, items, _, _, warn, err := orderedWorktrees(ctx, deps)
 	if err != nil {
 		return writeWorktreeError(errOut, err)
 	}
@@ -445,10 +450,11 @@ func runList(ctx context.Context, args []string, out io.Writer, errOut io.Writer
 
 	// Human path: keep the existing rendering, including verbose detail and
 	// state-load warnings.
-	repoKey, items, metadata, warn, err := orderedWorktrees(ctx, deps)
+	repoKey, items, metadata, skipped, warn, err := orderedWorktrees(ctx, deps)
 	if err != nil {
 		return writeCommandError("list", out, errOut, cfg.json, err)
 	}
+	warnSkippedWorktrees(errOut, repoKey, skipped, true)
 	warnStateIssue(errOut, warn)
 
 	statusBaseRef := annotateExtendedStatusForList(ctx, deps, items)
@@ -832,7 +838,7 @@ func runGC(ctx context.Context, args []string, out io.Writer, errOut io.Writer, 
 	if !cfg.json {
 		// Surface state-load warnings to the human path; the data layer
 		// silently handles them otherwise.
-		_, _, _, warn, _ := orderedWorktrees(ctx, deps)
+		_, _, _, _, warn, _ := orderedWorktrees(ctx, deps)
 		warnStateIssue(errOut, warn)
 	}
 
@@ -910,10 +916,11 @@ func runRemove(ctx context.Context, args []string, in io.Reader, out io.Writer, 
 	}
 
 	// Human path keeps the interactive prompt flow.
-	repoKey, items, _, warn, err := orderedWorktrees(ctx, deps)
+	repoKey, items, _, skipped, warn, err := orderedWorktrees(ctx, deps)
 	if err != nil {
 		return writeCommandError("rm", out, errOut, cfg.json, err)
 	}
+	warnSkippedWorktrees(errOut, repoKey, skipped, true)
 	warnStateIssue(errOut, warn)
 
 	if cfg.target != "" {
@@ -999,19 +1006,17 @@ func runRemove(ctx context.Context, args []string, in io.Reader, out io.Writer, 
 	return 0
 }
 
-func orderedWorktrees(ctx context.Context, deps Deps) (string, []worktree.Worktree, map[string]state.WorktreeMetadata, error, error) {
-	repoKey, items, prunableCount, err := deps.ListWorktrees(ctx)
+// orderedWorktrees returns usable worktrees plus the ones git still lists but ww had to skip.
+// Callers decide whether to mention skipped ones: switching stays quiet, list and rm point at fixes.
+func orderedWorktrees(ctx context.Context, deps Deps) (string, []worktree.Worktree, map[string]state.WorktreeMetadata, git.SkippedWorktrees, error, error) {
+	repoKey, items, skipped, err := deps.ListWorktrees(ctx)
 	if err != nil {
-		return "", nil, nil, nil, err
-	}
-	var prunableWarn error
-	if prunableCount > 0 {
-		prunableWarn = fmt.Errorf("warning: skipped %d unusable worktree(s) (missing directory or broken .git link), run 'git worktree prune' or 'git worktree repair' to clean up", prunableCount)
+		return "", nil, nil, skipped, nil, err
 	}
 	metadata, err := deps.LoadWorktreeMetadata(ctx, repoKey)
 	if err != nil {
 		normalized := worktree.Normalize(items)
-		return repoKey, normalized, map[string]state.WorktreeMetadata{}, errors.Join(prunableWarn, fmt.Errorf("state load unavailable: %w", err)), nil
+		return repoKey, normalized, map[string]state.WorktreeMetadata{}, skipped, fmt.Errorf("state load unavailable: %w", err), nil
 	}
 	for i := range items {
 		meta := metadata[items[i].Path]
@@ -1020,7 +1025,23 @@ func orderedWorktrees(ctx context.Context, deps Deps) (string, []worktree.Worktr
 			items[i].CreatedAt = meta.CreatedAt
 		}
 	}
-	return repoKey, worktree.Normalize(items), metadata, prunableWarn, nil
+	return repoKey, worktree.Normalize(items), metadata, skipped, nil, nil
+}
+
+// warnSkippedWorktrees tells the user how to fix worktrees ww skipped. Stale records are only
+// mentioned when cleanup is not already offering to clear them.
+func warnSkippedWorktrees(errOut io.Writer, repoKey string, skipped git.SkippedWorktrees, mentionStale bool) {
+	if mentionStale && skipped.Stale > 0 {
+		phrase := fmt.Sprintf("%d worktree records point to deleted directories; run 'ww rm --cleanup' to clear them", skipped.Stale)
+		if skipped.Stale == 1 {
+			phrase = "1 worktree record points to a deleted directory; run 'ww rm --cleanup' to clear it"
+		}
+		fmt.Fprintln(errOut, "warning: "+phrase)
+	}
+	root := mainWorktreeRootFromRepoKey(repoKey)
+	for _, path := range skipped.Broken {
+		fmt.Fprintf(errOut, "warning: skipped %s: its .git link is broken; run 'git -C %s worktree repair %s'\n", path, root, path)
+	}
 }
 
 func parseRemoveArgs(args []string) (removeConfig, error) {
@@ -1291,11 +1312,12 @@ func matchRemovalCandidate(candidates []removalCandidate, target string) (remova
 }
 
 func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut io.Writer, deps Deps) int {
-	repoKey, items, _, warn, err := orderedWorktrees(ctx, deps)
+	repoKey, items, _, skipped, warn, err := orderedWorktrees(ctx, deps)
 	if err != nil {
 		return writeCommandError("rm", out, errOut, false, err)
 	}
 	warnStateIssue(errOut, warn)
+	warnSkippedWorktrees(errOut, repoKey, skipped, false)
 
 	baseBranch, err := deps.DefaultBranch(ctx)
 	if err != nil {
@@ -1333,8 +1355,10 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 		}
 	}
 	reviewCount, blockedCount := review.total(), blocked.total()
+	stale := skipped.Stale
+	total := len(safe) + stale
 
-	if len(safe) == 0 {
+	if total == 0 {
 		fmt.Fprintln(errOut, ui.Yellow("No worktrees are clearly safe to delete."))
 		if reviewCount > 0 {
 			fmt.Fprintln(errOut, ui.Yellow(cleanupNeedsReview(reviewCount)+": "+review.String()+"."))
@@ -1345,7 +1369,7 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 		return 0
 	}
 
-	fmt.Fprintln(errOut, ui.Green(cleanupSafeToDelete(len(safe))+"."))
+	fmt.Fprintln(errOut, ui.Green(cleanupSafeToDelete(total)+"."))
 	fmt.Fprintln(errOut, ui.Dim("Safe because: clean files and no work that needs preserving."))
 	fmt.Fprintln(errOut)
 	for i, candidate := range safe {
@@ -1361,6 +1385,16 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 			fmt.Fprintln(errOut)
 		}
 	}
+	if stale > 0 {
+		if len(safe) > 0 {
+			fmt.Fprintln(errOut)
+		}
+		label := "stale record: 1 worktree directory already deleted"
+		if stale > 1 {
+			label = fmt.Sprintf("stale records: %d worktree directories already deleted", stale)
+		}
+		fmt.Fprintf(errOut, "%d. %s\n", len(safe)+1, ui.Bold(label))
+	}
 	if reviewCount > 0 || blockedCount > 0 {
 		fmt.Fprintln(errOut)
 	}
@@ -1374,7 +1408,7 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 	fmt.Fprintln(errOut)
 
 	reader := bufio.NewReader(in)
-	confirmed, err := confirmPrompt(reader, errOut, ui.Bold(cleanupDeletePrompt(len(safe))))
+	confirmed, err := confirmPrompt(reader, errOut, ui.Bold(cleanupDeletePrompt(total)))
 	if err != nil {
 		return writeSelectionError(errOut, err)
 	}
@@ -1394,8 +1428,18 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 		}
 		writeRemoveHuman(out, result)
 	}
+	if stale > 0 {
+		if err := deps.PruneWorktrees(ctx); err != nil {
+			failed += stale
+			fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Failed to clear stale worktree records: %v", err)))
+		} else if stale == 1 {
+			fmt.Fprintln(out, "Cleared 1 stale worktree record")
+		} else {
+			fmt.Fprintf(out, "Cleared %d stale worktree records\n", stale)
+		}
+	}
 	if failed > 0 {
-		fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Removed %d of %d worktrees; %d failed.", len(safe)-failed, len(safe), failed)))
+		fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Removed %d of %d worktrees; %d failed.", total-failed, total, failed)))
 		return 1
 	}
 	return 0

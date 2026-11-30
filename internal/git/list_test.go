@@ -202,8 +202,53 @@ func TestListWorktreesSkipsWorktreeWithBrokenGitLink(t *testing.T) {
 	if len(got) != 2 || got[0].Path != "/repo/worktrees/current" || got[1].Path != "/repo/.worktrees/feat-a" {
 		t.Fatalf("expected broken worktree skipped, got %#v", got)
 	}
-	if skipped != 1 {
-		t.Fatalf("expected 1 skipped worktree, got %d", skipped)
+	if skipped.Stale != 0 || len(skipped.Broken) != 1 || skipped.Broken[0] != "/elsewhere/broken" {
+		t.Fatalf("expected broken worktree reported separately from stale records, got %#v", skipped)
+	}
+}
+
+func TestListWorktreesCountsStaleRecords(t *testing.T) {
+	runner := fakeRunner{
+		outputs: map[string]string{
+			key("git", "rev-parse", "--show-toplevel"):                                   "/repo/worktrees/current\n",
+			key("git", "-C", "/repo/worktrees/current", "rev-parse", "--git-common-dir"): "/repo/.git\n",
+			key("git", "-C", "/repo/worktrees/current", "worktree", "list", "--porcelain", "-z"): strings.Join([]string{
+				"worktree /repo/worktrees/current",
+				"HEAD 1111111",
+				"branch refs/heads/main",
+				"",
+				"worktree /tmp/gone",
+				"HEAD 2222222",
+				"branch refs/heads/feat-gone",
+				"prunable gitdir file points to non-existent location",
+				"",
+			}, "\x00"),
+		},
+	}
+
+	_, got, skipped, err := ListWorktrees(context.Background(), runner)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 || skipped.Stale != 1 || len(skipped.Broken) != 0 {
+		t.Fatalf("expected one stale record skipped, got items=%#v skipped=%#v", got, skipped)
+	}
+}
+
+func TestPruneWorktreesRunsFromRepositoryRoot(t *testing.T) {
+	runner := &recordingRunner{
+		outputs: map[string]string{
+			key("git", "rev-parse", "--show-toplevel"):                                    "/repo/.worktrees/current\n",
+			key("git", "-C", "/repo/.worktrees/current", "rev-parse", "--git-common-dir"): "/repo/.git\n",
+		},
+	}
+
+	if err := PruneWorktrees(context.Background(), runner); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	pruneCmd := key("git", "-C", "/repo", "worktree", "prune")
+	if _, ok := runner.commands[pruneCmd]; !ok {
+		t.Fatalf("expected %q, got %#v", pruneCmd, runner.commands)
 	}
 }
 

@@ -193,6 +193,50 @@ func TestRunSwitchPathMatchesNameAndPrintsSelectedPath(t *testing.T) {
 	}
 }
 
+func TestRunSwitchPathStaysQuietAboutSkippedWorktrees(t *testing.T) {
+	stdout := &bytes.Buffer{}
+	stderr := &bytes.Buffer{}
+	deps := fakeDeps{
+		repoKey: "/repo/.git",
+		touched: &touchRecord{},
+		skipped: git.SkippedWorktrees{Stale: 1, Broken: []string{"/elsewhere/broken"}},
+		worktrees: []worktree.Worktree{
+			{Path: "/repo", BranchLabel: "main", IsCurrent: true},
+			{Path: "/repo/.worktrees/alpha", BranchLabel: "alpha"},
+		},
+	}
+
+	code := Run(context.Background(), []string{"switch-path", "alpha"}, bytes.NewReader(nil), stdout, stderr, deps)
+
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("expected quiet switch, got code=%d stderr=%q", code, stderr.String())
+	}
+}
+
+func TestRunListPointsSkippedWorktreesAtFixes(t *testing.T) {
+	stdout := &bytes.Buffer{}
+	stderr := &bytes.Buffer{}
+	deps := fakeDeps{
+		repoKey: "/repo/.git",
+		skipped: git.SkippedWorktrees{Stale: 2, Broken: []string{"/elsewhere/broken"}},
+		worktrees: []worktree.Worktree{
+			{Path: "/repo", BranchLabel: "main", IsCurrent: true},
+		},
+	}
+
+	Run(context.Background(), []string{"list"}, bytes.NewReader(nil), stdout, stderr, deps)
+
+	got := stderr.String()
+	for _, want := range []string{
+		"warning: 2 worktree records point to deleted directories; run 'ww rm --cleanup' to clear them",
+		"warning: skipped /elsewhere/broken: its .git link is broken; run 'git -C /repo worktree repair /elsewhere/broken'",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in stderr, got %q", want, got)
+		}
+	}
+}
+
 func TestRunSwitchPathRejectsAmbiguousName(t *testing.T) {
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
@@ -2023,6 +2067,40 @@ func TestRunRmCleanupSaysCancelledWhenDeclined(t *testing.T) {
 	}
 }
 
+func TestRunRmCleanupOffersAndPrunesStaleRecords(t *testing.T) {
+	stdout := &bytes.Buffer{}
+	stderr := &bytes.Buffer{}
+	pruned := false
+	deps := fakeDeps{
+		repoKey:       "/repo/.git",
+		defaultBranch: "main",
+		pruned:        &pruned,
+		skipped:       git.SkippedWorktrees{Stale: 1},
+		worktrees: []worktree.Worktree{
+			{Path: "/repo", BranchLabel: "main", BranchRef: "refs/heads/main", IsCurrent: true},
+		},
+	}
+
+	code := Run(context.Background(), []string{"rm", "--cleanup"}, strings.NewReader("y\n"), stdout, stderr, deps)
+
+	if code != 0 {
+		t.Fatalf("expected exit code 0, got %d, stderr=%q", code, stderr.String())
+	}
+	plain := ui.StripAnsi(stderr.String())
+	if !strings.Contains(plain, "1. stale record: 1 worktree directory already deleted") {
+		t.Fatalf("expected stale record offered for cleanup, got %q", plain)
+	}
+	if strings.Contains(plain, "warning:") {
+		t.Fatalf("expected no stale-record warning inside cleanup, got %q", plain)
+	}
+	if !pruned {
+		t.Fatalf("expected cleanup to prune stale records")
+	}
+	if !strings.Contains(stdout.String(), "Cleared 1 stale worktree record") {
+		t.Fatalf("expected prune result on stdout, got %q", stdout.String())
+	}
+}
+
 func TestRunRmCleanupDeletesIdleDetachedTemporaryWorktrees(t *testing.T) {
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
@@ -2991,6 +3069,9 @@ type fakeDeps struct {
 	removeResult          git.RemoveResult
 	removeErr             error
 	removeErrs            map[string]error
+	skipped               git.SkippedWorktrees
+	pruned                *bool
+	pruneErr              error
 	removed               *removeCall
 	removedCalls          *[]removeCall
 	lastCommitSubjects    map[string]string
@@ -3046,11 +3127,18 @@ func (f fakeDeps) CurrentRepoKey(context.Context) (string, error) {
 	return f.repoKey, nil
 }
 
-func (f fakeDeps) ListWorktrees(context.Context) (string, []worktree.Worktree, int, error) {
+func (f fakeDeps) ListWorktrees(context.Context) (string, []worktree.Worktree, git.SkippedWorktrees, error) {
 	if f.err != nil {
-		return "", nil, 0, f.err
+		return "", nil, git.SkippedWorktrees{}, f.err
 	}
-	return f.repoKey, append([]worktree.Worktree(nil), f.worktrees...), 0, nil
+	return f.repoKey, append([]worktree.Worktree(nil), f.worktrees...), f.skipped, nil
+}
+
+func (f fakeDeps) PruneWorktrees(context.Context) error {
+	if f.pruned != nil {
+		*f.pruned = true
+	}
+	return f.pruneErr
 }
 
 func (f fakeDeps) SelectWorktreeWithFzf(_ context.Context, items []worktree.Worktree) (worktree.Worktree, error) {
