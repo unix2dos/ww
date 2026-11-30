@@ -1,20 +1,20 @@
 class Ww < Formula
   desc "Worktree primitive your AI agents and you share"
   homepage "https://github.com/unix2dos/ww"
-  version "0.12.0"
+  version "0.12.1"
 
   if OS.mac? && Hardware::CPU.arm?
-    url "https://github.com/unix2dos/ww/releases/download/v0.12.0/ww-v0.12.0-darwin-arm64.tar.gz"
-    sha256 "c872ab93280f5ff52ab7e429d051984d080450163fe5f842bba5f6845adecb0d"
+    url "https://github.com/unix2dos/ww/releases/download/v0.12.1/ww-v0.12.1-darwin-arm64.tar.gz"
+    sha256 "8bba2543cd5e0e0db790f7e633fd41cc39053166bfbdd95b74a03fd4e69c1945"
   elsif OS.mac? && Hardware::CPU.intel?
-    url "https://github.com/unix2dos/ww/releases/download/v0.12.0/ww-v0.12.0-darwin-amd64.tar.gz"
-    sha256 "0f494cf6ac718920a9296308bac538cf5bc8a7475fde44301b378a596bb74318"
+    url "https://github.com/unix2dos/ww/releases/download/v0.12.1/ww-v0.12.1-darwin-amd64.tar.gz"
+    sha256 "ac1553bbda1426393f27b114a2c723aac5c8e6abf0adcb2266a11ed5b360322e"
   elsif OS.linux? && Hardware::CPU.arm?
-    url "https://github.com/unix2dos/ww/releases/download/v0.12.0/ww-v0.12.0-linux-arm64.tar.gz"
-    sha256 "7499cbad88469619e63370651c72136b1386d2c5f6bdf9b3161899c37a90509e"
+    url "https://github.com/unix2dos/ww/releases/download/v0.12.1/ww-v0.12.1-linux-arm64.tar.gz"
+    sha256 "aac244d598786e4086e52bf64b2c48034aaafdf80479a87bddb257d19830d157"
   elsif OS.linux? && Hardware::CPU.intel?
-    url "https://github.com/unix2dos/ww/releases/download/v0.12.0/ww-v0.12.0-linux-amd64.tar.gz"
-    sha256 "da73ca866cd77b4b02ce744fa38d9ebe0dd566d78d49240838ab9b5f9d4818c4"
+    url "https://github.com/unix2dos/ww/releases/download/v0.12.1/ww-v0.12.1-linux-amd64.tar.gz"
+    sha256 "a7b67379c364c0f470b06e052320564d38faa93d4a29eeb5b60bb46071db782c"
   end
 
   def install
