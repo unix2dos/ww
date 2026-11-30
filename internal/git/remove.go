@@ -171,3 +171,40 @@ func branchListedAsMerged(ctx context.Context, runner Runner, path, branch, base
 	}
 	return false, nil
 }
+
+// WorktreeReview is what a person needs to decide whether to remove a worktree anyway.
+type WorktreeReview struct {
+	Files   []string // `git status --porcelain` lines; these are lost on removal
+	Commits []string // one-line commits on HEAD that are not in the base (local or origin)
+}
+
+func ReviewDetails(ctx context.Context, runner Runner, path, baseBranch string) (WorktreeReview, error) {
+	var review WorktreeReview
+	out, errOut, err := runner.Run(ctx, "git", "-C", path, "status", "--porcelain", "--", ".", ":(exclude).worktrees")
+	if err != nil {
+		return review, commandError("git status --porcelain", err, errOut)
+	}
+	review.Files = nonEmptyLines(out)
+
+	args := []string{"-C", path, "log", "--oneline", "HEAD", "--not", baseBranch}
+	remoteRef := "refs/remotes/origin/" + baseBranch
+	if _, _, err := runner.Run(ctx, "git", "-C", path, "rev-parse", "--verify", "--quiet", remoteRef); err == nil {
+		args = append(args, remoteRef)
+	}
+	out, errOut, err = runner.Run(ctx, "git", args...)
+	if err != nil {
+		return review, commandError("git log --oneline", err, errOut)
+	}
+	review.Commits = nonEmptyLines(out)
+	return review, nil
+}
+
+func nonEmptyLines(out []byte) []string {
+	var lines []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}

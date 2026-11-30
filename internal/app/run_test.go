@@ -1958,7 +1958,6 @@ func TestRunRmCleanupShowsSafeNamesReasonAndCommitSubjects(t *testing.T) {
 		"2. beta",
 		"   last commit: Fix beta behavior",
 		"1 worktree needs review: 1 no branch, has own commits.",
-		"Run ww rm to remove one manually.",
 		"1 worktree is blocked: 1 has uncommitted changes.",
 		"Delete these 2? [y/N]",
 	} {
@@ -2128,6 +2127,72 @@ func TestRunRmCleanupOffersAndPrunesStaleRecords(t *testing.T) {
 	}
 }
 
+func reviewFixtureDeps(removedCalls *[]removeCall) fakeDeps {
+	deps := cleanupFixtureDeps(removedCalls)
+	deps.reviews = map[string]git.WorktreeReview{
+		"/repo/.worktrees/open-pr": {Commits: []string{"1111111 add search api"}},
+		"/repo/.worktrees/wip":     {Files: []string{" M main.tf", "?? notes.md"}},
+	}
+	return deps
+}
+
+func TestRunRmCleanupReviewsRemainingWorktreesOneByOne(t *testing.T) {
+	stdout := &bytes.Buffer{}
+	stderr := &bytes.Buffer{}
+	removedCalls := []removeCall{}
+	deps := reviewFixtureDeps(&removedCalls)
+
+	// delete safe ones, start review, keep open-pr, remove wip
+	code := Run(context.Background(), []string{"rm", "--cleanup"}, strings.NewReader("y\ny\nn\ny\n"), stdout, stderr, deps)
+
+	if code != 0 {
+		t.Fatalf("expected exit code 0, got %d, stderr=%q", code, stderr.String())
+	}
+	var removed []string
+	for _, call := range removedCalls {
+		removed = append(removed, call.item.BranchLabel)
+	}
+	if strings.Join(removed, ",") != "alpha,beta,wip" {
+		t.Fatalf("expected alpha, beta, then wip removed, got %v", removed)
+	}
+	if !removedCalls[2].opts.Force {
+		t.Fatalf("expected forced removal for a worktree with uncommitted files, got %#v", removedCalls[2].opts)
+	}
+	plain := ui.StripAnsi(stderr.String())
+	for _, want := range []string{
+		"Review the 2 remaining worktrees one by one? [y/N]",
+		"[1/2] open-pr",
+		"commits not in main (the branch is kept, so they stay recoverable):",
+		"    1111111 add search api",
+		"[2/2] wip",
+		"uncommitted files (lost on removal):",
+		"     M main.tf",
+		"    ?? notes.md",
+		"Remove this worktree? [y/N/q]",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q in review output, got %q", want, plain)
+		}
+	}
+	if !strings.Contains(stdout.String(), "Removed wip") {
+		t.Fatalf("expected wip removal reported, got %q", stdout.String())
+	}
+}
+
+func TestRunRmCleanupReviewStopsOnQuit(t *testing.T) {
+	removedCalls := []removeCall{}
+	deps := reviewFixtureDeps(&removedCalls)
+
+	code := Run(context.Background(), []string{"rm", "--cleanup"}, strings.NewReader("y\ny\nq\n"), &bytes.Buffer{}, &bytes.Buffer{}, deps)
+
+	if code != 0 {
+		t.Fatalf("expected exit code 0, got %d", code)
+	}
+	if len(removedCalls) != 2 {
+		t.Fatalf("expected only the two safe worktrees removed, got %#v", removedCalls)
+	}
+}
+
 func TestRunRmCleanupDeletesIdleDetachedTemporaryWorktrees(t *testing.T) {
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
@@ -2283,8 +2348,11 @@ func TestRunRmCleanupWithNoSafeWorktreesDoesNotPrompt(t *testing.T) {
 			t.Fatalf("expected no-safe output to contain %q, got %q", want, got)
 		}
 	}
-	if strings.Contains(got, "[y/N]") {
-		t.Fatalf("expected no confirmation prompt, got %q", got)
+	if strings.Contains(got, "Delete th") {
+		t.Fatalf("expected no batch delete prompt, got %q", got)
+	}
+	if !strings.Contains(got, "Review the 2 remaining worktrees one by one? [y/N]") {
+		t.Fatalf("expected review offer, got %q", got)
 	}
 }
 
@@ -3096,6 +3164,7 @@ type fakeDeps struct {
 	removeResult          git.RemoveResult
 	removeErr             error
 	removeErrs            map[string]error
+	reviews               map[string]git.WorktreeReview
 	skipped               git.SkippedWorktrees
 	pruned                *bool
 	pruneErr              error
@@ -3342,6 +3411,10 @@ func (f fakeDeps) RemoveWorktree(_ context.Context, item worktree.Worktree, opts
 		RemovedWorktree: true,
 		DeletedBranch:   item.BranchRef != "",
 	}, nil
+}
+
+func (f fakeDeps) ReviewDetails(_ context.Context, item worktree.Worktree, _ string) (git.WorktreeReview, error) {
+	return f.reviews[item.Path], nil
 }
 
 func (f fakeDeps) LastCommitSubject(_ context.Context, worktreePath string) (string, error) {

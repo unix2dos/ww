@@ -210,3 +210,25 @@ func TestRemoveWorktreeRejectsCurrentWorktree(t *testing.T) {
 		t.Fatalf("expected active worktree error, got %v", err)
 	}
 }
+
+func TestReviewDetailsListsUncommittedFilesAndUnmergedCommits(t *testing.T) {
+	path := "/wt/feat-a"
+	runner := &recordingRunner{
+		outputs: map[string]string{
+			key("git", "-C", path, "status", "--porcelain", "--", ".", ":(exclude).worktrees"):              " M main.tf\n?? notes.md\n",
+			key("git", "-C", path, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"):          "abc\n",
+			key("git", "-C", path, "log", "--oneline", "HEAD", "--not", "main", "refs/remotes/origin/main"): "1111111 add node logs\n2222222 wire module\n",
+		},
+	}
+
+	got, err := ReviewDetails(context.Background(), runner, path, "main")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Join(got.Files, "|") != " M main.tf|?? notes.md" {
+		t.Fatalf("expected porcelain file lines, got %#v", got.Files)
+	}
+	if strings.Join(got.Commits, "|") != "1111111 add node logs|2222222 wire module" {
+		t.Fatalf("expected unmerged commits, got %#v", got.Commits)
+	}
+}

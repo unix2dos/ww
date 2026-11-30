@@ -374,6 +374,8 @@ ww rm --cleanup
 
 `ww rm --cleanup` removes all clearly safe worktrees after one confirmation. Safe means clean files, already merged, and not the base branch. The prompt shows numbered names plus each last commit subject, and keeps base-branch, detached, dirty, or unmerged worktrees out of the deletion list. "Merged" counts a branch merged into the base branch or into `origin/<base>`, so a stale local base does not hide finished work. Records of worktrees whose directories are already gone are offered too, and cleared with `git worktree prune` on confirmation. Worktrees whose `.git` link is broken are never removed; `ww list` and `ww rm` print the `git worktree repair` command for them.
 
+After the batch step, cleanup offers to review the worktrees it would not delete on its own, one at a time. Each one shows why it was held back, its uncommitted files (lost on removal), and its commits not in the base branch. Answer `y` to remove it, Enter to keep it, or `q` to stop. Removing an unmerged worktree keeps its branch, so those commits stay recoverable; only uncommitted files, and commits on a detached HEAD, are lost.
+
 ### Typical Flow
 
 ```bash

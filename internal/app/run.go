@@ -55,6 +55,7 @@ type Deps interface {
 	PreviewRemoval(ctx context.Context, item worktree.Worktree, baseBranch string) (git.RemovalPreview, error)
 	RemoveWorktree(ctx context.Context, item worktree.Worktree, opts git.RemoveOptions) (git.RemoveResult, error)
 	LastCommitSubject(ctx context.Context, worktreePath string) (string, error)
+	ReviewDetails(ctx context.Context, item worktree.Worktree, baseBranch string) (git.WorktreeReview, error)
 	DetachedUniqueCommits(ctx context.Context, worktreePath, baseBranch string) (int, error)
 }
 
@@ -164,6 +165,10 @@ func (d RealDeps) PreviewRemoval(ctx context.Context, item worktree.Worktree, ba
 
 func (d RealDeps) RemoveWorktree(ctx context.Context, item worktree.Worktree, opts git.RemoveOptions) (git.RemoveResult, error) {
 	return git.RemoveWorktree(ctx, git.ExecRunner{}, item, opts)
+}
+
+func (d RealDeps) ReviewDetails(ctx context.Context, item worktree.Worktree, baseBranch string) (git.WorktreeReview, error) {
+	return git.ReviewDetails(ctx, git.ExecRunner{}, item.Path, baseBranch)
 }
 
 func (d RealDeps) LastCommitSubject(ctx context.Context, worktreePath string) (string, error) {
@@ -1340,6 +1345,7 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 	}
 
 	var safe []cleanupCandidate
+	var pending []pendingReview
 	var review, blocked reasonCounts
 	for _, item := range filterNonCurrent(items) {
 		preview, err := deps.PreviewRemoval(ctx, item, baseBranch)
@@ -1347,111 +1353,215 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 			return writeCommandError("rm", out, errOut, false, err)
 		}
 		candidate := newRemovalCandidate(ctx, deps, item, preview, baseBranch)
+		reason := ""
 		switch {
 		case preview.Dirty:
 			blocked.add("uncommitted changes")
+			reason = "has uncommitted changes"
+			if preview.BranchMerged && item.BranchRef != "" {
+				reason = "merged into " + baseBranch + ", but has uncommitted changes"
+			}
 		case candidate.idleTemporary:
 			safe = append(safe, cleanupCandidate{removalCandidate: candidate})
 		case item.BranchRef != "" && item.BranchLabel != baseBranch && preview.BranchMerged:
 			subject, _ := deps.LastCommitSubject(ctx, item.Path)
 			safe = append(safe, cleanupCandidate{removalCandidate: candidate, commitSubject: subject})
 		case item.BranchRef == "":
-			review.add("no branch, has own commits")
+			reason = "no branch, has own commits"
+			review.add(reason)
 		case item.BranchLabel == baseBranch:
-			review.add("is the base branch")
+			reason = "is the base branch"
+			review.add(reason)
 		default:
-			review.add("not merged into " + baseBranch)
+			reason = "not merged into " + baseBranch
+			review.add(reason)
+		}
+		if reason != "" {
+			pending = append(pending, pendingReview{removalCandidate: candidate, reason: reason})
 		}
 	}
 	reviewCount, blockedCount := review.total(), blocked.total()
 	stale := skipped.Stale
 	total := len(safe) + stale
+	reader := bufio.NewReader(in)
 
-	if total == 0 {
-		fmt.Fprintln(errOut, ui.Yellow("No worktrees are clearly safe to delete."))
+	printLeftovers := func() {
 		if reviewCount > 0 {
 			fmt.Fprintln(errOut, ui.Yellow(cleanupNeedsReview(reviewCount)+": "+review.String()+"."))
 		}
 		if blockedCount > 0 {
 			fmt.Fprintln(errOut, ui.Red(cleanupBlocked(blockedCount)+": "+blocked.String()+"."))
 		}
+	}
+
+	failed := 0
+	if total == 0 {
+		fmt.Fprintln(errOut, ui.Yellow("No worktrees are clearly safe to delete."))
+		printLeftovers()
+	} else {
+		fmt.Fprintln(errOut, ui.Green(cleanupSafeToDelete(total)+"."))
+		fmt.Fprintln(errOut, ui.Dim("Safe because: clean files and no work that needs preserving."))
+		fmt.Fprintln(errOut)
+		for i, candidate := range safe {
+			fmt.Fprintf(errOut, "%d. %s", i+1, ui.Bold(removalCandidateLabel(candidate.displayItem)))
+			if candidate.idleTemporary {
+				fmt.Fprintf(errOut, "  %s", ui.Dim(listDisplayPath(candidate.displayItem.Path, displayRoot)))
+			}
+			fmt.Fprintln(errOut)
+			if candidate.commitSubject != "" {
+				fmt.Fprintln(errOut, ui.Dim(fmt.Sprintf("   last commit: %s", candidate.commitSubject)))
+			}
+			if i != len(safe)-1 {
+				fmt.Fprintln(errOut)
+			}
+		}
+		if stale > 0 {
+			if len(safe) > 0 {
+				fmt.Fprintln(errOut)
+			}
+			label := "stale record: 1 worktree directory already deleted"
+			if stale > 1 {
+				label = fmt.Sprintf("stale records: %d worktree directories already deleted", stale)
+			}
+			fmt.Fprintf(errOut, "%d. %s\n", len(safe)+1, ui.Bold(label))
+		}
+		if reviewCount > 0 || blockedCount > 0 {
+			fmt.Fprintln(errOut)
+		}
+		printLeftovers()
+		fmt.Fprintln(errOut)
+
+		confirmed, err := confirmPrompt(reader, errOut, ui.Bold(cleanupDeletePrompt(total)))
+		if err != nil {
+			return writeSelectionError(errOut, err)
+		}
+		if !confirmed {
+			fmt.Fprintln(errOut, "Cancelled. Nothing was removed.")
+			return 130
+		}
+
+		// Keep going past a failure so one stuck worktree does not block the rest of the batch.
+		for _, candidate := range safe {
+			result, err := deps.RemoveWorktree(ctx, candidate.displayItem, git.RemoveOptions{BaseBranch: baseBranch})
+			if err != nil {
+				failed++
+				fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Failed to remove %s: %v", removalCandidateLabel(candidate.displayItem), err)))
+				continue
+			}
+			writeRemoveHuman(out, result)
+		}
+		if stale > 0 {
+			if err := deps.PruneWorktrees(ctx); err != nil {
+				failed += stale
+				fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Failed to clear stale worktree records: %v", err)))
+			} else if stale == 1 {
+				fmt.Fprintln(out, "Cleared 1 stale worktree record")
+			} else {
+				fmt.Fprintf(out, "Cleared %d stale worktree records\n", stale)
+			}
+		}
+		if failed > 0 {
+			fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Removed %d of %d worktrees; %d failed.", total-failed, total, failed)))
+		}
+	}
+
+	if reviewCleanupLeftovers(ctx, reader, out, errOut, deps, pending, baseBranch, displayRoot) > 0 {
+		failed++
+	}
+	if failed > 0 {
+		return 1
+	}
+	return 0
+}
+
+type pendingReview struct {
+	removalCandidate
+	reason string
+}
+
+const (
+	reviewMaxFiles   = 10
+	reviewMaxCommits = 5
+)
+
+// reviewCleanupLeftovers walks the worktrees cleanup would not delete on its own, shows what
+// removal would cost, and removes only the ones the user confirms. It returns the failure count.
+func reviewCleanupLeftovers(ctx context.Context, reader *bufio.Reader, out, errOut io.Writer, deps Deps, pending []pendingReview, baseBranch, displayRoot string) int {
+	if len(pending) == 0 {
+		return 0
+	}
+	noun := "worktrees"
+	if len(pending) == 1 {
+		noun = "worktree"
+	}
+	fmt.Fprintln(errOut)
+	start, err := confirmPrompt(reader, errOut, ui.Bold(fmt.Sprintf("Review the %d remaining %s one by one? [y/N] ", len(pending), noun)))
+	if err != nil || !start {
 		return 0
 	}
 
-	fmt.Fprintln(errOut, ui.Green(cleanupSafeToDelete(total)+"."))
-	fmt.Fprintln(errOut, ui.Dim("Safe because: clean files and no work that needs preserving."))
-	fmt.Fprintln(errOut)
-	for i, candidate := range safe {
-		fmt.Fprintf(errOut, "%d. %s", i+1, ui.Bold(removalCandidateLabel(candidate.displayItem)))
-		if candidate.idleTemporary {
-			fmt.Fprintf(errOut, "  %s", ui.Dim(listDisplayPath(candidate.displayItem.Path, displayRoot)))
-		}
-		fmt.Fprintln(errOut)
-		if candidate.commitSubject != "" {
-			fmt.Fprintln(errOut, ui.Dim(fmt.Sprintf("   last commit: %s", candidate.commitSubject)))
-		}
-		if i != len(safe)-1 {
-			fmt.Fprintln(errOut)
-		}
-	}
-	if stale > 0 {
-		if len(safe) > 0 {
-			fmt.Fprintln(errOut)
-		}
-		label := "stale record: 1 worktree directory already deleted"
-		if stale > 1 {
-			label = fmt.Sprintf("stale records: %d worktree directories already deleted", stale)
-		}
-		fmt.Fprintf(errOut, "%d. %s\n", len(safe)+1, ui.Bold(label))
-	}
-	if reviewCount > 0 || blockedCount > 0 {
-		fmt.Fprintln(errOut)
-	}
-	if reviewCount > 0 {
-		fmt.Fprintln(errOut, ui.Yellow(cleanupNeedsReview(reviewCount)+": "+review.String()+"."))
-		fmt.Fprintln(errOut, ui.Dim("Run ww rm to remove one manually."))
-	}
-	if blockedCount > 0 {
-		fmt.Fprintln(errOut, ui.Red(cleanupBlocked(blockedCount)+": "+blocked.String()+"."))
-	}
-	fmt.Fprintln(errOut)
-
-	reader := bufio.NewReader(in)
-	confirmed, err := confirmPrompt(reader, errOut, ui.Bold(cleanupDeletePrompt(total)))
-	if err != nil {
-		return writeSelectionError(errOut, err)
-	}
-	if !confirmed {
-		fmt.Fprintln(errOut, "Cancelled. Nothing was removed.")
-		return 130
-	}
-
-	// Keep going past a failure so one stuck worktree does not block the rest of the batch.
 	failed := 0
-	for _, candidate := range safe {
-		result, err := deps.RemoveWorktree(ctx, candidate.displayItem, git.RemoveOptions{BaseBranch: baseBranch})
+	for i, p := range pending {
+		item := p.displayItem
+		fmt.Fprintln(errOut)
+		fmt.Fprintf(errOut, "[%d/%d] %s  %s\n", i+1, len(pending), ui.Bold(removalCandidateLabel(item)), ui.Dim(listDisplayPath(item.Path, displayRoot)))
+		fmt.Fprintln(errOut, "  "+ui.Yellow(p.reason))
+
+		details, err := deps.ReviewDetails(ctx, p.item, baseBranch)
+		if err != nil {
+			fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("  could not read details: %v", err)))
+		}
+		if len(details.Commits) > 0 {
+			header := fmt.Sprintf("commits not in %s (the branch is kept, so they stay recoverable):", baseBranch)
+			if p.item.BranchRef == "" {
+				header = "commits not on any branch (lost on removal):"
+			}
+			writeReviewLines(errOut, header, details.Commits, reviewMaxCommits)
+		}
+		if len(details.Files) > 0 {
+			writeReviewLines(errOut, "uncommitted files (lost on removal):", details.Files, reviewMaxFiles)
+		}
+
+		answer, err := readAnswer(reader, errOut, ui.Bold("Remove this worktree? [y/N/q] "))
+		if err != nil || answer == "q" || answer == "quit" {
+			return failed
+		}
+		if answer != "y" && answer != "yes" {
+			continue
+		}
+		force := p.preview.Dirty || len(details.Files) > 0
+		result, err := deps.RemoveWorktree(ctx, item, git.RemoveOptions{BaseBranch: baseBranch, Force: force})
 		if err != nil {
 			failed++
-			fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Failed to remove %s: %v", removalCandidateLabel(candidate.displayItem), err)))
+			fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Failed to remove %s: %v", removalCandidateLabel(item), err)))
 			continue
 		}
 		writeRemoveHuman(out, result)
 	}
-	if stale > 0 {
-		if err := deps.PruneWorktrees(ctx); err != nil {
-			failed += stale
-			fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Failed to clear stale worktree records: %v", err)))
-		} else if stale == 1 {
-			fmt.Fprintln(out, "Cleared 1 stale worktree record")
-		} else {
-			fmt.Fprintf(out, "Cleared %d stale worktree records\n", stale)
+	return failed
+}
+
+func writeReviewLines(errOut io.Writer, header string, lines []string, limit int) {
+	fmt.Fprintln(errOut, "  "+header)
+	for i, line := range lines {
+		if i == limit {
+			fmt.Fprintln(errOut, ui.Dim(fmt.Sprintf("    … and %d more", len(lines)-limit)))
+			break
 		}
+		fmt.Fprintln(errOut, "    "+line)
 	}
-	if failed > 0 {
-		fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Removed %d of %d worktrees; %d failed.", total-failed, total, failed)))
-		return 1
+}
+
+func readAnswer(reader *bufio.Reader, errOut io.Writer, prompt string) (string, error) {
+	fmt.Fprint(errOut, prompt)
+	line, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
 	}
-	return 0
+	if errors.Is(err, io.EOF) && line == "" {
+		return "", io.EOF
+	}
+	return strings.ToLower(strings.TrimSpace(line)), nil
 }
 
 // reasonCounts tallies why worktrees were not offered for cleanup, keeping first-seen order.
