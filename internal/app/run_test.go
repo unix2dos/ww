@@ -1978,8 +1978,9 @@ func TestRunRmCleanupShowsSafeNamesReasonAndCommitSubjects(t *testing.T) {
 			t.Fatalf("expected cleanup prompt to contain colored segment %q, got %q", want, gotPrompt)
 		}
 	}
+	batchPart := plainPrompt[:strings.Index(plainPrompt, "Delete th")]
 	for _, unexpected := range []string{"detached", "/repo/.worktrees", "dirty"} {
-		if strings.Contains(plainPrompt, unexpected) {
+		if strings.Contains(batchPart, unexpected) {
 			t.Fatalf("expected cleanup prompt to hide %q, got %q", unexpected, plainPrompt)
 		}
 	}
@@ -2137,14 +2138,14 @@ func reviewFixtureDeps(removedCalls *[]removeCall) fakeDeps {
 	return deps
 }
 
-func TestRunRmCleanupReviewsRemainingWorktreesOneByOne(t *testing.T) {
+func TestRunRmCleanupListsRemainingWithWhatRemovalLoses(t *testing.T) {
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
 	removedCalls := []removeCall{}
 	deps := reviewFixtureDeps(&removedCalls)
 
-	// delete safe ones, start review, keep open-pr, remove wip
-	code := Run(context.Background(), []string{"rm", "--cleanup"}, strings.NewReader("y\ny\nn\ny\n"), stdout, stderr, deps)
+	// delete the safe batch, pick #2 (wip), confirm
+	code := Run(context.Background(), []string{"rm", "--cleanup"}, strings.NewReader("y\n2\ny\n"), stdout, stderr, deps)
 
 	if code != 0 {
 		t.Fatalf("expected exit code 0, got %d, stderr=%q", code, stderr.String())
@@ -2161,36 +2162,43 @@ func TestRunRmCleanupReviewsRemainingWorktreesOneByOne(t *testing.T) {
 	}
 	plain := ui.StripAnsi(stderr.String())
 	for _, want := range []string{
-		"Review the 2 remaining worktrees one by one? [y/N]",
-		"[1/2] open-pr",
-		"commits not in main (the branch is kept, so they stay recoverable):",
-		"    1111111 add search api",
-		"[2/2] wip",
-		"uncommitted files (lost on removal):",
-		"     M main.tf",
-		"    ?? notes.md",
-		"Remove this worktree? [y/N/q]",
+		"These 2 need your decision:",
+		"WHY KEPT",
+		"REMOVING LOSES",
+		"1 commit not merged",
+		"nothing (branch kept)",
+		"2 uncommitted files",
+		"1 changed, 1 new file",
+		"Remove which? (e.g. 1 2 · ?1 shows details · Enter keeps all) > ",
+		"Remove 1 worktree? This loses 1 changed, 1 new file. [y/N] ",
 	} {
 		if !strings.Contains(plain, want) {
-			t.Fatalf("expected %q in review output, got %q", want, plain)
+			t.Fatalf("expected %q in output, got %q", want, plain)
 		}
 	}
-	if !strings.Contains(stdout.String(), "Removed wip") {
-		t.Fatalf("expected wip removal reported, got %q", stdout.String())
+	if strings.Contains(plain, "one by one") {
+		t.Fatalf("expected no one-by-one walk, got %q", plain)
 	}
 }
 
-func TestRunRmCleanupReviewStopsOnQuit(t *testing.T) {
+func TestRunRmCleanupListShowsDetailsAndKeepsAllOnEnter(t *testing.T) {
+	stderr := &bytes.Buffer{}
 	removedCalls := []removeCall{}
 	deps := reviewFixtureDeps(&removedCalls)
 
-	code := Run(context.Background(), []string{"rm", "--cleanup"}, strings.NewReader("y\ny\nq\n"), &bytes.Buffer{}, &bytes.Buffer{}, deps)
+	code := Run(context.Background(), []string{"rm", "--cleanup"}, strings.NewReader("y\n?2\n9\n\n"), &bytes.Buffer{}, stderr, deps)
 
 	if code != 0 {
 		t.Fatalf("expected exit code 0, got %d", code)
 	}
 	if len(removedCalls) != 2 {
 		t.Fatalf("expected only the two safe worktrees removed, got %#v", removedCalls)
+	}
+	plain := ui.StripAnsi(stderr.String())
+	for _, want := range []string{"     M main.tf", "    ?? notes.md", "No worktree #9; pick from 1-2."} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q in output, got %q", want, plain)
+		}
 	}
 }
 
@@ -2245,8 +2253,9 @@ func TestRunRmCleanupDeletesIdleDetachedTemporaryWorktrees(t *testing.T) {
 			t.Fatalf("expected cleanup prompt to contain %q, got %q", want, plainPrompt)
 		}
 	}
+	batchPart := plainPrompt[:strings.Index(plainPrompt, "Delete th")]
 	for _, unexpected := range []string{".worktrees/unbranched", ".worktrees/dirty"} {
-		if strings.Contains(plainPrompt, unexpected) {
+		if strings.Contains(batchPart, unexpected) {
 			t.Fatalf("expected cleanup prompt to hide review/blocked path %q, got %q", unexpected, plainPrompt)
 		}
 	}
@@ -2302,9 +2311,7 @@ func TestRunRmCleanupWithNoSafeWorktreesDoesNotPrompt(t *testing.T) {
 	}
 	got := stderr.String()
 	for _, want := range []string{
-		"No worktrees are clearly safe to delete.",
-		"1 worktree needs review: 1 no branch, has own commits.",
-		"1 worktree is blocked: 1 has uncommitted changes.",
+		"No worktrees are clearly safe to delete. These 2 need your decision:",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected no-safe output to contain %q, got %q", want, got)
@@ -2313,8 +2320,8 @@ func TestRunRmCleanupWithNoSafeWorktreesDoesNotPrompt(t *testing.T) {
 	if strings.Contains(got, "Delete th") {
 		t.Fatalf("expected no batch delete prompt, got %q", got)
 	}
-	if !strings.Contains(got, "Review the 2 remaining worktrees one by one? [y/N]") {
-		t.Fatalf("expected review offer, got %q", got)
+	if !strings.Contains(got, "Remove which?") {
+		t.Fatalf("expected the decision list prompt, got %q", got)
 	}
 }
 
@@ -2511,7 +2518,7 @@ func TestRunRmWithoutTargetRunsCleanup(t *testing.T) {
 		t.Fatalf("expected exit code 0, got %d, stderr=%q", code, stderr.String())
 	}
 	plain := ui.StripAnsi(stderr.String())
-	if !strings.Contains(plain, "2 worktrees are safe to delete.") || !strings.Contains(plain, "Review the 2 remaining worktrees one by one? [y/N]") {
+	if !strings.Contains(plain, "2 worktrees are safe to delete.") || !strings.Contains(plain, "These 2 need your decision:") {
 		t.Fatalf("expected bare ww rm to run the cleanup flow, got %q", plain)
 	}
 	if len(removedCalls) != 2 {
@@ -2524,8 +2531,8 @@ func TestRunRmDecliningBatchStillOffersReview(t *testing.T) {
 	removedCalls := []removeCall{}
 	deps := reviewFixtureDeps(&removedCalls)
 
-	// decline the batch, review, remove open-pr, stop
-	code := Run(context.Background(), []string{"rm"}, strings.NewReader("n\ny\ny\nq\n"), &bytes.Buffer{}, stderr, deps)
+	// decline the batch, pick #1 (open-pr), confirm
+	code := Run(context.Background(), []string{"rm"}, strings.NewReader("n\n1\ny\n"), &bytes.Buffer{}, stderr, deps)
 
 	if code != 0 {
 		t.Fatalf("expected exit code 0, got %d, stderr=%q", code, stderr.String())
@@ -3342,4 +3349,21 @@ func (f fakeDeps) DetachedUniqueCommits(_ context.Context, worktreePath, _ strin
 		return 0, nil
 	}
 	return f.detachedUniqueCommits[worktreePath], nil
+}
+
+func TestRunRmCleanupNeverSaysNothingLostForDirtyWorktreeWithoutDetails(t *testing.T) {
+	stderr := &bytes.Buffer{}
+	deps := cleanupFixtureDeps(&[]removeCall{}) // wip is dirty, but no ReviewDetails are available
+
+	Run(context.Background(), []string{"rm"}, strings.NewReader("n\n2\n\n"), &bytes.Buffer{}, stderr, deps)
+
+	plain := ui.StripAnsi(stderr.String())
+	for _, line := range strings.Split(plain, "\n") {
+		if strings.Contains(line, ".worktrees/wip") && !strings.Contains(line, "uncommitted changes") {
+			t.Fatalf("expected dirty row to warn about uncommitted changes, got %q", line)
+		}
+	}
+	if !strings.Contains(plain, "This loses uncommitted changes.") {
+		t.Fatalf("expected confirmation to warn about uncommitted changes, got %q", plain)
+	}
 }

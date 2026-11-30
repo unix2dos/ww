@@ -925,7 +925,7 @@ func runRemove(ctx context.Context, args []string, in io.Reader, out io.Writer, 
 		return writeJSONSuccess(out, "rm", result)
 	}
 
-	// Without a name, rm cleans up: batch-delete the clearly safe ones, then review the rest.
+	// Without a name, rm cleans up: batch-delete the clearly safe ones, then let the user pick from the rest.
 	if cfg.cleanup || cfg.target == "" {
 		return runRemoveCleanup(ctx, in, out, errOut, deps)
 	}
@@ -1386,8 +1386,11 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 
 	failed := 0
 	if total == 0 {
-		fmt.Fprintln(errOut, ui.Yellow("No worktrees are clearly safe to delete."))
-		printLeftovers()
+		if len(pending) == 0 {
+			fmt.Fprintln(errOut, "Nothing to clean up.")
+			return 0
+		}
+		fmt.Fprintln(errOut, ui.Yellow(fmt.Sprintf("No worktrees are clearly safe to delete. These %d need your decision:", len(pending))))
 	} else {
 		fmt.Fprintln(errOut, ui.Green(cleanupSafeToDelete(total)+"."))
 		fmt.Fprintln(errOut, ui.Dim("Safe because: clean files and no work that needs preserving."))
@@ -1459,6 +1462,10 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 		}
 	}
 
+	if total > 0 && len(pending) > 0 {
+		fmt.Fprintln(errOut)
+		fmt.Fprintln(errOut, ui.Yellow(fmt.Sprintf("These %d need your decision:", len(pending))))
+	}
 	if reviewCleanupLeftovers(ctx, reader, out, errOut, deps, pending, baseBranch, displayRoot) > 0 {
 		failed++
 	}
@@ -1478,61 +1485,227 @@ const (
 	reviewMaxCommits = 5
 )
 
-// reviewCleanupLeftovers walks the worktrees cleanup would not delete on its own, shows what
-// removal would cost, and removes only the ones the user confirms. It returns the failure count.
+type leftoverRow struct {
+	pendingReview
+	details git.WorktreeReview
+}
+
+// reviewCleanupLeftovers lists the worktrees cleanup would not delete on its own, with what
+// removing each would lose, and removes the ones the user picks. It returns the failure count.
 func reviewCleanupLeftovers(ctx context.Context, reader *bufio.Reader, out, errOut io.Writer, deps Deps, pending []pendingReview, baseBranch, displayRoot string) int {
 	if len(pending) == 0 {
 		return 0
 	}
+	rows := make([]leftoverRow, 0, len(pending))
+	for _, p := range pending {
+		details, err := deps.ReviewDetails(ctx, p.item, baseBranch)
+		if err != nil {
+			fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("could not read details for %s: %v", removalCandidateLabel(p.displayItem), err)))
+		}
+		rows = append(rows, leftoverRow{pendingReview: p, details: details})
+	}
+	writeLeftoverTable(errOut, rows, baseBranch, displayRoot)
+
+	example := "1"
+	if len(rows) > 1 {
+		example = "1 2"
+	}
+	var picks []int
+	for {
+		answer, err := readAnswer(reader, errOut, ui.Bold(fmt.Sprintf("Remove which? (e.g. %s · ?1 shows details · Enter keeps all) > ", example)))
+		if err != nil || answer == "" || answer == "q" {
+			return 0
+		}
+		if strings.HasPrefix(answer, "?") {
+			n, convErr := strconv.Atoi(strings.TrimSpace(answer[1:]))
+			if convErr != nil || n < 1 || n > len(rows) {
+				fmt.Fprintf(errOut, "No worktree #%s; pick from 1-%d.\n", strings.TrimSpace(answer[1:]), len(rows))
+				continue
+			}
+			writeLeftoverDetails(errOut, rows[n-1], baseBranch)
+			continue
+		}
+		var problem string
+		picks, problem = parsePicks(answer, len(rows))
+		if problem != "" {
+			fmt.Fprintln(errOut, problem)
+			continue
+		}
+		break
+	}
+
+	var changed, added, lostCommits int
+	unknownDirty := false
+	for _, i := range picks {
+		c, a, lc := leftoverLosses(rows[i])
+		changed, added, lostCommits = changed+c, added+a, lostCommits+lc
+		unknownDirty = unknownDirty || (rows[i].preview.Dirty && c+a == 0)
+	}
+	text := lossText(changed, added, lostCommits)
+	if unknownDirty {
+		text = strings.TrimPrefix(text+", uncommitted changes", ", ")
+	}
+	loss := "Nothing uncommitted is lost."
+	if text != "" {
+		loss = "This loses " + text + "."
+	}
 	noun := "worktrees"
-	if len(pending) == 1 {
+	if len(picks) == 1 {
 		noun = "worktree"
 	}
-	fmt.Fprintln(errOut)
-	start, err := confirmPrompt(reader, errOut, ui.Bold(fmt.Sprintf("Review the %d remaining %s one by one? [y/N] ", len(pending), noun)))
-	if err != nil || !start {
+	confirmed, err := confirmPrompt(reader, errOut, ui.Bold(fmt.Sprintf("Remove %d %s? %s [y/N] ", len(picks), noun, loss)))
+	if err != nil || !confirmed {
+		fmt.Fprintln(errOut, "Kept them all.")
 		return 0
 	}
 
 	failed := 0
-	for i, p := range pending {
-		item := p.displayItem
-		fmt.Fprintln(errOut)
-		fmt.Fprintf(errOut, "[%d/%d] %s  %s\n", i+1, len(pending), ui.Bold(removalCandidateLabel(item)), ui.Dim(listDisplayPath(item.Path, displayRoot)))
-		fmt.Fprintln(errOut, "  "+ui.Yellow(p.reason))
-
-		details, err := deps.ReviewDetails(ctx, p.item, baseBranch)
-		if err != nil {
-			fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("  could not read details: %v", err)))
-		}
-		if len(details.Commits) > 0 {
-			header := fmt.Sprintf("commits not in %s (the branch is kept, so they stay recoverable):", baseBranch)
-			if p.item.BranchRef == "" {
-				header = "commits not on any branch (lost on removal):"
-			}
-			writeReviewLines(errOut, header, details.Commits, reviewMaxCommits)
-		}
-		if len(details.Files) > 0 {
-			writeReviewLines(errOut, "uncommitted files (lost on removal):", details.Files, reviewMaxFiles)
-		}
-
-		answer, err := readAnswer(reader, errOut, ui.Bold("Remove this worktree? [y/N/q] "))
-		if err != nil || answer == "q" || answer == "quit" {
-			return failed
-		}
-		if answer != "y" && answer != "yes" {
-			continue
-		}
-		force := p.preview.Dirty || len(details.Files) > 0
-		result, err := deps.RemoveWorktree(ctx, item, git.RemoveOptions{BaseBranch: baseBranch, Force: force})
+	for _, i := range picks {
+		row := rows[i]
+		force := row.preview.Dirty || len(row.details.Files) > 0
+		result, err := deps.RemoveWorktree(ctx, row.displayItem, git.RemoveOptions{BaseBranch: baseBranch, Force: force})
 		if err != nil {
 			failed++
-			fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Failed to remove %s: %v", removalCandidateLabel(item), err)))
+			fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Failed to remove %s: %v", removalCandidateLabel(row.displayItem), err)))
 			continue
 		}
 		writeRemoveHuman(out, result)
 	}
 	return failed
+}
+
+func writeLeftoverTable(errOut io.Writer, rows []leftoverRow, baseBranch, displayRoot string) {
+	dirs := make([]string, len(rows))
+	whys := make([]string, len(rows))
+	dirW, whyW := len("DIRECTORY"), len("WHY KEPT")
+	for i, row := range rows {
+		dirs[i] = listDisplayPath(row.displayItem.Path, displayRoot)
+		whys[i] = leftoverWhy(row, baseBranch)
+		dirW, whyW = max(dirW, len(dirs[i])), max(whyW, len(whys[i]))
+	}
+	fmt.Fprintln(errOut)
+	fmt.Fprintln(errOut, ui.Dim(fmt.Sprintf("  %-2s  %-*s  %-*s  %s", "#", dirW, "DIRECTORY", whyW, "WHY KEPT", "REMOVING LOSES")))
+	for i, row := range rows {
+		loss := ui.Green("nothing (branch kept)")
+		if text := leftoverLossText(row); text != "" {
+			loss = ui.Yellow(text)
+		} else if row.item.BranchRef == "" || len(row.details.Commits) == 0 {
+			loss = ui.Green("nothing")
+		}
+		fmt.Fprintf(errOut, "  %-2d  %-*s  %-*s  %s\n", i+1, dirW, dirs[i], whyW, whys[i], loss)
+	}
+	fmt.Fprintln(errOut)
+}
+
+func leftoverWhy(row leftoverRow, baseBranch string) string {
+	commits, files := len(row.details.Commits), len(row.details.Files)
+	var parts []string
+	switch {
+	case row.item.BranchRef == "" && commits > 0:
+		parts = append(parts, "no branch, "+pluralize(commits, "own commit"))
+	case row.item.BranchRef == "":
+		parts = append(parts, "no branch")
+	case row.item.BranchLabel == baseBranch:
+		parts = append(parts, "base branch")
+	case row.preview.BranchMerged:
+		parts = append(parts, "merged")
+	case commits > 0:
+		parts = append(parts, pluralize(commits, "commit")+" not merged")
+	default:
+		parts = append(parts, "not merged")
+	}
+	switch {
+	case files > 0:
+		parts = append(parts, pluralize(files, "uncommitted file"))
+	case row.preview.Dirty:
+		parts = append(parts, "uncommitted changes")
+	}
+	return strings.Join(parts, ", ")
+}
+
+// leftoverLosses counts what removal destroys: changed and new files, plus commits on a
+// detached HEAD. Commits on a branch survive because removal keeps unmerged branches.
+func leftoverLosses(row leftoverRow) (changed, added, commits int) {
+	for _, line := range row.details.Files {
+		if strings.HasPrefix(line, "??") {
+			added++
+		} else {
+			changed++
+		}
+	}
+	if row.item.BranchRef == "" {
+		commits = len(row.details.Commits)
+	}
+	return changed, added, commits
+}
+
+// leftoverLossText describes one row's loss; when git reported dirt but no file list, it says so
+// rather than claiming nothing is lost.
+func leftoverLossText(row leftoverRow) string {
+	text := lossText(leftoverLosses(row))
+	if text == "" && row.preview.Dirty {
+		return "uncommitted changes"
+	}
+	return text
+}
+
+func lossText(changed, added, commits int) string {
+	var parts []string
+	switch {
+	case changed > 0 && added > 0:
+		parts = append(parts, fmt.Sprintf("%d changed, %s", changed, pluralize(added, "new file")))
+	case added > 0:
+		parts = append(parts, pluralize(added, "new file"))
+	case changed > 0:
+		parts = append(parts, pluralize(changed, "changed file"))
+	}
+	if commits > 0 {
+		parts = append(parts, pluralize(commits, "commit"))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func writeLeftoverDetails(errOut io.Writer, row leftoverRow, baseBranch string) {
+	fmt.Fprintln(errOut)
+	fmt.Fprintln(errOut, ui.Bold(removalCandidateLabel(row.displayItem)))
+	if len(row.details.Commits) > 0 {
+		header := fmt.Sprintf("commits not in %s (the branch is kept, so they stay recoverable):", baseBranch)
+		if row.item.BranchRef == "" {
+			header = "commits not on any branch (lost on removal):"
+		}
+		writeReviewLines(errOut, header, row.details.Commits, reviewMaxCommits)
+	}
+	if len(row.details.Files) > 0 {
+		writeReviewLines(errOut, "uncommitted files (lost on removal):", row.details.Files, reviewMaxFiles)
+	}
+	if len(row.details.Commits) == 0 && len(row.details.Files) == 0 {
+		fmt.Fprintln(errOut, "  nothing uncommitted and no commits outside "+baseBranch)
+	}
+	fmt.Fprintln(errOut)
+}
+
+// parsePicks reads "1 3,5" into zero-based row indexes, keeping order and dropping repeats.
+func parsePicks(answer string, n int) ([]int, string) {
+	seen := map[int]bool{}
+	var picks []int
+	for _, field := range strings.FieldsFunc(answer, func(r rune) bool { return r == ' ' || r == ',' }) {
+		k, err := strconv.Atoi(field)
+		if err != nil || k < 1 || k > n {
+			return nil, fmt.Sprintf("No worktree #%s; pick from 1-%d.", field, n)
+		}
+		if !seen[k] {
+			seen[k] = true
+			picks = append(picks, k-1)
+		}
+	}
+	return picks, ""
+}
+
+func pluralize(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }
 
 func writeReviewLines(errOut io.Writer, header string, lines []string, limit int) {
@@ -1880,7 +2053,7 @@ func printHelperHelp(out io.Writer) {
 	fmt.Fprintln(out, "init prints shell code that activates ww for zsh or bash.")
 	fmt.Fprintln(out, "gc evaluates explicit cleanup rules and prints matched worktrees.")
 	fmt.Fprintln(out, "rm removes one worktree.")
-	fmt.Fprintln(out, "rm without a name cleans up safe worktrees, then reviews the rest.")
+	fmt.Fprintln(out, "rm without a name cleans up safe worktrees, then lists the rest to pick from.")
 	fmt.Fprintln(out, "[IDLE] temporary = clean detached worktree with no commits beyond the status base.")
 	fmt.Fprintln(out, "version prints the binary and protocol version. Pass --json for the envelope form.")
 	fmt.Fprintln(out, "help prints this command summary.")
@@ -1906,7 +2079,7 @@ func printRemoveHelp(out io.Writer) {
 	fmt.Fprintln(out, "       ww rm [--force] <name>")
 	fmt.Fprintln(out, "")
 	fmt.Fprintln(out, "Without a name, cleans up: deletes clearly safe worktrees after one")
-	fmt.Fprintln(out, "confirmation, then offers to review the rest one by one.")
+	fmt.Fprintln(out, "confirmation, then lists the rest so you can pick which to remove.")
 	fmt.Fprintln(out, "With a name, removes that worktree after confirmation.")
 	fmt.Fprintln(out, "--cleanup is an alias for the no-name form.")
 	fmt.Fprintln(out, "")
@@ -1915,7 +2088,7 @@ func printRemoveHelp(out io.Writer) {
 	fmt.Fprintln(out, "  - [IDLE] temporary worktrees")
 	fmt.Fprintln(out, "  - records of worktrees whose directory is gone")
 	fmt.Fprintln(out, "")
-	fmt.Fprintln(out, "Reviewed one by one:")
+	fmt.Fprintln(out, "Listed for you to decide:")
 	fmt.Fprintln(out, "  - worktrees with uncommitted files")
 	fmt.Fprintln(out, "  - unmerged branches (the branch is kept on removal)")
 	fmt.Fprintln(out, "  - detached worktrees with their own commits")

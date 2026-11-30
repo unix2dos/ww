@@ -4,7 +4,7 @@ Usage:
   ww [switch] [<index>|<name>]
   ww list
   ww new <name>
-  ww rm                       Clean up: delete safe worktrees, then review the rest.
+  ww rm                       Clean up: delete safe worktrees, then pick from the rest.
   ww rm [--force] <name>      Remove one worktree.
   ww version
   ww help

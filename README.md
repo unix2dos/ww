@@ -53,7 +53,7 @@ Then try the loop inside any Git repository:
 ww                # interactive switch
 ww new feat-demo  # create + cd into a new worktree
 ww list           # see all worktrees with status
-ww rm             # delete safe worktrees at once, then review the rest one by one
+ww rm             # delete safe worktrees at once, then pick from the rest
 ww rm feat-demo   # remove one worktree with a safety preview
 ```
 
