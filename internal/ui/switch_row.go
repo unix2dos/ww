@@ -31,12 +31,25 @@ func SwitchStatus(item worktree.Worktree) string {
 	}
 
 	work := ""
+	warn := false // the work itself is at risk, not just unfinished
 	switch {
 	case isBase && item.Ahead > 0:
 		work = plural(item.Ahead, "commit") + " not pushed"
 	case isBase:
 	case item.IsMerged:
 		work = merged
+	case item.IsDetached && item.LocalOnlyKnown && item.LocalOnly > 0:
+		work = "no branch · " + plural(item.LocalOnly, "commit") + " only here"
+		warn = true
+	case item.IsDetached && item.StatusLabel != "":
+		work = item.StatusLabel
+	case item.IsDetached:
+		work = "no branch"
+	case item.LocalOnlyKnown && item.LocalOnly > 0:
+		work = "not merged · " + plural(item.LocalOnly, "commit") + " not pushed"
+	case item.LocalOnlyKnown && item.Ahead > 0:
+		// Count against the base would mislead when work integrates through another branch.
+		work = "not merged · all pushed"
 	case item.Ahead > 0:
 		work = plural(item.Ahead, "commit") + " not merged"
 	case item.StatusLabel != "":
@@ -48,6 +61,8 @@ func SwitchStatus(item worktree.Worktree) string {
 		return Yellow(work + " · " + uncommitted)
 	case uncommitted != "":
 		return Yellow(uncommitted)
+	case warn:
+		return Yellow(work)
 	case item.IsMerged && !isBase:
 		return Dim(work + ", nothing left")
 	case work != "":

@@ -28,6 +28,12 @@ func TestSwitchStatusSaysWhatNeedsAttention(t *testing.T) {
 		{"merged clean names the base", worktree.Worktree{IsMerged: true, BaseLabel: "origin/main"}, "merged into origin/main, nothing left"},
 		{"base branch ahead is unpushed", worktree.Worktree{BranchLabel: "main", Ahead: 1, BaseLabel: "origin/main"}, "1 commit not pushed"},
 		{"base branch in sync", worktree.Worktree{BranchLabel: "main", IsMerged: true, BaseLabel: "origin/main"}, "base branch"},
+		{"unmerged but all pushed", worktree.Worktree{BranchLabel: "dev", Ahead: 635, LocalOnlyKnown: true, BaseLabel: "origin/main"}, "not merged · all pushed"},
+		{"unmerged with unpushed", worktree.Worktree{Ahead: 3, LocalOnly: 1, LocalOnlyKnown: true}, "not merged · 1 commit not pushed"},
+		{"unmerged dirty", worktree.Worktree{Ahead: 3, LocalOnlyKnown: true, Untracked: 1}, "not merged · all pushed · 1 file uncommitted"},
+		{"detached with own commits", worktree.Worktree{IsDetached: true, BranchLabel: "unbranched", LocalOnly: 2, LocalOnlyKnown: true}, "no branch · 2 commits only here"},
+		{"detached with nothing unique", worktree.Worktree{IsDetached: true, BranchLabel: "unbranched", LocalOnlyKnown: true}, "no branch"},
+		{"idle temporary keeps its label", worktree.Worktree{IsDetached: true, StatusLabel: "[IDLE]", LocalOnlyKnown: true}, "[IDLE]"},
 	}
 	for _, tc := range cases {
 		if got := StripAnsi(SwitchStatus(tc.item)); got != tc.want {

@@ -177,6 +177,9 @@ func AnnotateExtendedStatus(ctx context.Context, runner Runner, items []worktree
 			item.Untracked = untracked
 			item.IsDirty = staged+unstaged+untracked > 0
 			item.LastCommitAt = lastCommitAt(ctx, runner, item.Path)
+			if n, ok := localOnlyCommits(ctx, runner, item.Path, item.IsDetached || item.BranchRef == ""); ok {
+				item.LocalOnly, item.LocalOnlyKnown = n, true
+			}
 
 			// Branch-level checks: skip for detached HEAD and the base branch itself
 			if item.IsDetached || item.BranchLabel == baseBranch || item.BranchRef == "" {
@@ -231,4 +234,22 @@ func lastCommitAt(ctx context.Context, runner Runner, path string) int64 {
 		return 0
 	}
 	return secs * int64(time.Second)
+}
+
+// localOnlyCommits counts commits on HEAD that no remote branch holds. On a detached HEAD
+// it counts commits no branch, remote branch or tag holds, i.e. what removal would lose.
+func localOnlyCommits(ctx context.Context, runner Runner, path string, detached bool) (int, bool) {
+	args := []string{"-C", path, "rev-list", "--count", "HEAD", "--not", "--remotes"}
+	if detached {
+		args = []string{"-C", path, "rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags"}
+	}
+	out, _, err := runner.Run(ctx, "git", args...)
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }

@@ -255,7 +255,9 @@ Move with arrow keys and press Enter to switch. The selector starts on the activ
 
 Each row says in words what needs attention, instead of raw counters:
 
-- `N commits not merged`: work that has not landed on `origin/main` (the remote base branch) yet
+- `not merged · all pushed`: the branch has not landed on `origin/main`, but every commit is on a remote, so nothing is at risk
+- `not merged · N commits not pushed`: N commits exist only on this machine
+- `no branch · N commits only here`: a detached worktree whose N commits no branch, remote branch, or tag holds; removing it loses them
 - `N commits not pushed`: shown for the base branch itself, commits on your local `main` that `origin/main` does not have
 - `N files uncommitted`: staged, modified, or new files in the directory
 - `merged into origin/main · N files uncommitted`: the branch landed, but files are still sitting in the directory; check them before removing it

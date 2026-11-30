@@ -23,6 +23,9 @@ type Worktree struct {
 	Unstaged  int
 	Untracked int
 
-	LastCommitAt int64  // unix nanoseconds of HEAD's commit; 0 if unknown
-	BaseLabel    string // readable merge base for display, e.g. "origin/main"
+	LastCommitAt int64 // unix nanoseconds of HEAD's commit; 0 if unknown
+	// LocalOnly counts commits no remote holds; on a detached HEAD, commits no ref holds at all.
+	LocalOnly      int
+	LocalOnlyKnown bool
+	BaseLabel      string // readable merge base for display, e.g. "origin/main"
 }

@@ -298,6 +298,8 @@ func TestAnnotateExtendedStatusPopulatesAllFields(t *testing.T) {
 			key("git", "-C", "/repo/.worktrees/feat-a", "branch", "--format=%(refname:short)", "--merged", "main"): "main\n",
 			// Last commit time for worktree 2
 			key("git", "-C", "/repo/.worktrees/feat-a", "log", "-1", "--format=%ct"): "1700000000\n",
+			// Commits no remote holds, for worktree 2
+			key("git", "-C", "/repo/.worktrees/feat-a", "rev-list", "--count", "HEAD", "--not", "--remotes"): "2\n",
 		},
 	}
 
@@ -338,12 +340,16 @@ func TestAnnotateExtendedStatusPopulatesAllFields(t *testing.T) {
 	if items[0].LastCommitAt != 0 {
 		t.Fatalf("expected unknown commit time to stay 0, got %d", items[0].LastCommitAt)
 	}
+	if !items[1].LocalOnlyKnown || items[1].LocalOnly != 2 {
+		t.Fatalf("expected feat-a to have 2 commits no remote holds, got known=%v n=%d", items[1].LocalOnlyKnown, items[1].LocalOnly)
+	}
 }
 
 func TestAnnotateExtendedStatusSkipsDetachedHead(t *testing.T) {
 	runner := fakeRunner{
 		outputs: map[string]string{
-			key("git", "-C", "/repo/.worktrees/detached", "status", "--porcelain", "--", ".", ":(exclude).worktrees"): "",
+			key("git", "-C", "/repo/.worktrees/detached", "status", "--porcelain", "--", ".", ":(exclude).worktrees"):                  "",
+			key("git", "-C", "/repo/.worktrees/detached", "rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags"): "2\n",
 		},
 	}
 
@@ -358,6 +364,9 @@ func TestAnnotateExtendedStatusSkipsDetachedHead(t *testing.T) {
 
 	if items[0].IsMerged || items[0].Ahead != 0 || items[0].Behind != 0 {
 		t.Fatalf("expected detached to skip branch checks, got merged=%v ahead=%d behind=%d", items[0].IsMerged, items[0].Ahead, items[0].Behind)
+	}
+	if !items[0].LocalOnlyKnown || items[0].LocalOnly != 2 {
+		t.Fatalf("expected detached HEAD to count commits no other ref holds, got known=%v n=%d", items[0].LocalOnlyKnown, items[0].LocalOnly)
 	}
 }
 
