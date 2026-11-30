@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 )
 
@@ -41,22 +40,12 @@ func TestInstallReleaseScriptInstallsFromTarballURL(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(binDir, "ww-helper")); err != nil {
 		t.Fatalf("expected installed ww-helper binary: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(binDir, "ww.sh")); err != nil {
-		t.Fatalf("expected installed ww shell library: %v", err)
-	}
-
 	data, err := os.ReadFile(rcPath)
 	if err != nil {
 		t.Fatalf("read rc file: %v", err)
 	}
-	if !strings.Contains(string(data), filepath.Join(binDir, "ww.sh")) {
-		t.Fatalf("expected rc to source ww.sh, got %q", string(data))
-	}
-	if !strings.Contains(string(data), filepath.Join(binDir, "ww-helper")) {
-		t.Fatalf("expected rc to point at ww-helper, got %q", string(data))
-	}
-	if !strings.Contains(string(data), "ww shell wrapper begin") {
-		t.Fatalf("expected managed block marker, got %q", string(data))
+	if len(data) != 0 {
+		t.Fatalf("expected install to leave rc file untouched, got %q", string(data))
 	}
 }
 

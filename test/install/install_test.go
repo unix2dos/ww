@@ -13,15 +13,16 @@ import (
 func TestInstallIsIdempotentAndBuildsBinary(t *testing.T) {
 	home := t.TempDir()
 	rcPath := filepath.Join(home, ".zshrc")
-	if err := os.WriteFile(rcPath, []byte(""), 0o644); err != nil {
+	if err := os.WriteFile(rcPath, []byte("# mine\n"), 0o644); err != nil {
 		t.Fatalf("write rc file: %v", err)
 	}
 
 	firstInstall := runInstall(t, home)
 	runInstall(t, home)
 
-	if !strings.Contains(firstInstall, "ww (switch)") {
-		t.Fatalf("expected install output to mention ww, got %q", firstInstall)
+	binPath := filepath.Join(home, ".local", "bin", "ww-helper")
+	if !strings.Contains(firstInstall, `eval "$(`+binPath+` init zsh)"`) {
+		t.Fatalf("expected install output to print the eval activation line, got %q", firstInstall)
 	}
 	if !strings.Contains(firstInstall, "ww list") {
 		t.Fatalf("expected install output to mention ww list, got %q", firstInstall)
@@ -31,25 +32,17 @@ func TestInstallIsIdempotentAndBuildsBinary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read rc file: %v", err)
 	}
-
-	if strings.Count(string(data), "ww shell wrapper begin") != 1 {
-		t.Fatalf("expected one managed block, got %q", string(data))
-	}
-	if !strings.Contains(string(data), `source "`) || !strings.Contains(string(data), filepath.Join(home, ".local", "bin", "ww.sh")) {
-		t.Fatalf("expected rc to source ww.sh, got %q", string(data))
-	}
-	if !strings.Contains(string(data), filepath.Join(home, ".local", "bin", "ww-helper")) {
-		t.Fatalf("expected rc to point at ww-helper, got %q", string(data))
+	if string(data) != "# mine\n" {
+		t.Fatalf("expected install to leave rc file untouched, got %q", string(data))
 	}
 
-	binPath := filepath.Join(home, ".local", "bin", "ww-helper")
 	if info, err := os.Stat(binPath); err != nil {
 		t.Fatalf("expected built binary at %s: %v", binPath, err)
 	} else if info.Mode()&0o111 == 0 {
 		t.Fatalf("expected built binary to be executable, mode=%v", info.Mode())
 	}
-	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "ww.sh")); err != nil {
-		t.Fatalf("expected ww shell library to exist: %v", err)
+	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "ww.sh")); !os.IsNotExist(err) {
+		t.Fatalf("expected no ww.sh in bin dir, got err=%v", err)
 	}
 
 	versionOutput, err := exec.Command(binPath, "version").CombinedOutput()
@@ -62,6 +55,11 @@ func TestInstallIsIdempotentAndBuildsBinary(t *testing.T) {
 	if !strings.Contains(string(versionOutput), "ww-helper dev+") {
 		t.Fatalf("expected dev commit in local install version output, got %q", string(versionOutput))
 	}
+
+	out := runShell(t, home, fmt.Sprintf(`eval "$(%q init bash)"; ww --help`, binPath))
+	if !strings.Contains(out, "Usage:\n  ww [switch]") {
+		t.Fatalf("expected eval activation to define ww, got %q", out)
+	}
 }
 
 func TestInstallSupportsCustomRcFileAndBinDir(t *testing.T) {
@@ -69,22 +67,17 @@ func TestInstallSupportsCustomRcFileAndBinDir(t *testing.T) {
 	rcPath := filepath.Join(home, ".config", "wt-test.rc")
 	binDir := filepath.Join(home, ".bin")
 
-	runInstall(t, home, "--shell", "bash", "--rc-file", rcPath, "--bin-dir", binDir)
-
-	data, err := os.ReadFile(rcPath)
-	if err != nil {
-		t.Fatalf("read rc file: %v", err)
-	}
+	out := runInstall(t, home, "--shell", "bash", "--rc-file", rcPath, "--bin-dir", binDir)
 
 	binPath := filepath.Join(binDir, "ww-helper")
 	if _, err := os.Stat(binPath); err != nil {
 		t.Fatalf("expected custom binary at %s: %v", binPath, err)
 	}
-	if !strings.Contains(string(data), filepath.Join(binDir, "ww.sh")) {
-		t.Fatalf("expected custom rc to source ww.sh, got %q", string(data))
+	if !strings.Contains(out, `eval "$(`+binPath+` init bash)"`) || !strings.Contains(out, rcPath) {
+		t.Fatalf("expected bash activation line for %s, got %q", rcPath, out)
 	}
-	if !strings.Contains(string(data), filepath.Join(binDir, "ww-helper")) {
-		t.Fatalf("expected custom rc to point at ww-helper, got %q", string(data))
+	if _, err := os.Stat(rcPath); !os.IsNotExist(err) {
+		t.Fatalf("expected install not to create rc file, got err=%v", err)
 	}
 }
 
@@ -94,7 +87,7 @@ func TestInstallAndUninstallPreserveSymlinkedRcFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		t.Fatalf("mkdir dotfiles: %v", err)
 	}
-	if err := os.WriteFile(target, []byte("# mine\n"), 0o644); err != nil {
+	if err := os.WriteFile(target, []byte("# mine\n# ww shell wrapper begin\nold\n# ww shell wrapper end\n"), 0o644); err != nil {
 		t.Fatalf("write rc target: %v", err)
 	}
 	rcPath := filepath.Join(home, ".zshrc")
@@ -102,7 +95,7 @@ func TestInstallAndUninstallPreserveSymlinkedRcFile(t *testing.T) {
 		t.Fatalf("symlink rc file: %v", err)
 	}
 
-	assertSymlinked := func(step string, wantBlock bool) {
+	assertSymlinked := func(step string) {
 		t.Helper()
 		if info, err := os.Lstat(rcPath); err != nil || info.Mode()&os.ModeSymlink == 0 {
 			t.Fatalf("after %s: expected %s to stay a symlink, err=%v", step, rcPath, err)
@@ -111,17 +104,15 @@ func TestInstallAndUninstallPreserveSymlinkedRcFile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("after %s: read rc target: %v", step, err)
 		}
-		if !strings.HasPrefix(string(data), "# mine\n") || strings.Contains(string(data), "ww shell wrapper begin") != wantBlock {
-			t.Fatalf("after %s: unexpected rc target content %q", step, string(data))
+		if string(data) != "# mine\n" {
+			t.Fatalf("after %s: expected only the legacy block removed, got %q", step, string(data))
 		}
 	}
 
 	runInstall(t, home)
-	assertSymlinked("first install", true)
-	runInstall(t, home)
-	assertSymlinked("reinstall", true)
+	assertSymlinked("install")
 	runUninstall(t, home)
-	assertSymlinked("uninstall", false)
+	assertSymlinked("uninstall")
 }
 
 func TestUninstallRemovesManagedBlockAndBinary(t *testing.T) {
@@ -132,6 +123,9 @@ func TestUninstallRemovesManagedBlockAndBinary(t *testing.T) {
 	}
 
 	runInstall(t, home)
+	if err := os.WriteFile(rcPath, []byte("# ww shell wrapper begin\nold\n# ww shell wrapper end\n"), 0o644); err != nil {
+		t.Fatalf("seed legacy block: %v", err)
+	}
 	runUninstall(t, home)
 
 	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "ww-helper")); !os.IsNotExist(err) {
@@ -212,7 +206,10 @@ func TestInstallMigratesOldWtStateAcrossCommonRcFiles(t *testing.T) {
 		t.Fatalf("write bash rc file: %v", err)
 	}
 
-	runInstall(t, home, "--shell", "zsh")
+	out := runInstall(t, home, "--shell", "zsh")
+	if !strings.Contains(out, "Removed the old ww shell block") {
+		t.Fatalf("expected install to report legacy block removal, got %q", out)
+	}
 
 	zshData, err := os.ReadFile(zshrc)
 	if err != nil {
@@ -221,8 +218,8 @@ func TestInstallMigratesOldWtStateAcrossCommonRcFiles(t *testing.T) {
 	if strings.Contains(string(zshData), "wt shell wrapper begin") {
 		t.Fatalf("expected old wt block removed from zsh rc, got %q", string(zshData))
 	}
-	if !strings.Contains(string(zshData), "ww shell wrapper begin") {
-		t.Fatalf("expected ww block in zsh rc, got %q", string(zshData))
+	if strings.Contains(string(zshData), "ww shell wrapper begin") {
+		t.Fatalf("expected install not to write a ww block, got %q", string(zshData))
 	}
 
 	bashData, err := os.ReadFile(bashrc)
@@ -241,7 +238,7 @@ func TestWwChangesDirectoryOnSuccess(t *testing.T) {
 		t.Fatalf("write rc file: %v", err)
 	}
 
-	runInstall(t, home)
+	writeActivationRc(t, home, rcPath)
 
 	origin := t.TempDir()
 	target := filepath.Join(t.TempDir(), "target")
@@ -271,7 +268,7 @@ func TestWwHelpDoesNotCd(t *testing.T) {
 		t.Fatalf("write rc file: %v", err)
 	}
 
-	runInstall(t, home)
+	writeActivationRc(t, home, rcPath)
 
 	origin := t.TempDir()
 	if err := writeExecutableScript(filepath.Join(home, ".local", "bin", "ww-helper"), "#!/usr/bin/env bash\nprintf 'helper-called:%s\\n' \"$1\"\nexit 9\n"); err != nil {
@@ -319,7 +316,7 @@ func TestWwLeavesDirectoryOnFailure(t *testing.T) {
 		t.Fatalf("write rc file: %v", err)
 	}
 
-	runInstall(t, home)
+	writeActivationRc(t, home, rcPath)
 
 	origin := t.TempDir()
 	if err := writeExecutableScript(filepath.Join(home, ".local", "bin", "ww-helper"), "#!/usr/bin/env bash\nexit 1\n"); err != nil {
@@ -348,7 +345,7 @@ func TestWwLeavesDirectoryOnEmptyOutput(t *testing.T) {
 		t.Fatalf("write rc file: %v", err)
 	}
 
-	runInstall(t, home)
+	writeActivationRc(t, home, rcPath)
 
 	origin := t.TempDir()
 	if err := writeExecutableScript(filepath.Join(home, ".local", "bin", "ww-helper"), "#!/usr/bin/env bash\n[ \"$1\" = \"switch-path\" ] || exit 9\nexit 0\n"); err != nil {
@@ -379,7 +376,7 @@ func TestWwSwitchByNameChangesDirectoryOnSuccess(t *testing.T) {
 		t.Fatalf("write rc file: %v", err)
 	}
 
-	runInstall(t, home)
+	writeActivationRc(t, home, rcPath)
 
 	origin := t.TempDir()
 	target := filepath.Join(t.TempDir(), "alpha")
@@ -409,7 +406,7 @@ func TestWwNewChangesDirectoryOnSuccess(t *testing.T) {
 		t.Fatalf("write rc file: %v", err)
 	}
 
-	runInstall(t, home)
+	writeActivationRc(t, home, rcPath)
 
 	origin := t.TempDir()
 	target := filepath.Join(t.TempDir(), "feature-x")
@@ -439,7 +436,7 @@ func TestWwNewRejectsHelperOnlyLabelFlag(t *testing.T) {
 		t.Fatalf("write rc file: %v", err)
 	}
 
-	runInstall(t, home)
+	writeActivationRc(t, home, rcPath)
 
 	origin := t.TempDir()
 	marker := filepath.Join(home, "helper-invoked")
@@ -472,7 +469,7 @@ func TestWwNewRejectsHelperOnlyTTLFlag(t *testing.T) {
 		t.Fatalf("write rc file: %v", err)
 	}
 
-	runInstall(t, home)
+	writeActivationRc(t, home, rcPath)
 
 	origin := t.TempDir()
 	marker := filepath.Join(home, "helper-invoked")
@@ -505,7 +502,7 @@ func TestWwListPrintsOutputWithoutChangingDirectory(t *testing.T) {
 		t.Fatalf("write rc file: %v", err)
 	}
 
-	runInstall(t, home)
+	writeActivationRc(t, home, rcPath)
 
 	origin := t.TempDir()
 	listOutput := "[1] * main /repo"
@@ -536,7 +533,7 @@ func TestWwListJSONPrintsOutputWithoutChangingDirectory(t *testing.T) {
 		t.Fatalf("write rc file: %v", err)
 	}
 
-	runInstall(t, home)
+	writeActivationRc(t, home, rcPath)
 
 	origin := t.TempDir()
 	listOutput := `{"ok":true,"command":"list","data":[{"path":"/repo","branch":"main"}]}`
@@ -567,7 +564,7 @@ func TestWwNewJSONPassesThroughWithoutChangingDirectory(t *testing.T) {
 		t.Fatalf("write rc file: %v", err)
 	}
 
-	runInstall(t, home)
+	writeActivationRc(t, home, rcPath)
 
 	origin := t.TempDir()
 	jsonOutput := `{"ok":true,"command":"new-path","data":{"worktree_path":"/repo/.worktrees/feature-x","branch":"feature-x"}}`
@@ -598,7 +595,7 @@ func TestWwSwitchJSONPassesThroughWithoutChangingDirectory(t *testing.T) {
 		t.Fatalf("write rc file: %v", err)
 	}
 
-	runInstall(t, home)
+	writeActivationRc(t, home, rcPath)
 
 	origin := t.TempDir()
 	jsonOutput := `{"ok":true,"command":"switch-path","data":{"worktree_path":"/repo/.worktrees/alpha","branch":"alpha"}}`
@@ -629,7 +626,7 @@ func TestWwRmPassThroughWithoutChangingDirectory(t *testing.T) {
 		t.Fatalf("write rc file: %v", err)
 	}
 
-	runInstall(t, home)
+	writeActivationRc(t, home, rcPath)
 
 	origin := t.TempDir()
 	script := "#!/usr/bin/env bash\ncase \"$1\" in\n  rm) printf 'removed worktree /repo/.worktrees/alpha\\n' ;;\n  *) exit 9 ;;\nesac\n"
@@ -736,4 +733,28 @@ func projectRoot(t *testing.T) string {
 		t.Fatal("failed to resolve test file path")
 	}
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+}
+
+// writeActivationRc points rcPath at the repo's ww.sh and the ww-helper under home, without running install.sh.
+func writeActivationRc(t *testing.T, home, rcPath string) {
+	t.Helper()
+	content := fmt.Sprintf("WW_HELPER_BIN=%q\nsource %q\n", filepath.Join(home, ".local", "bin", "ww-helper"), filepath.Join(projectRoot(t), "shell", "ww.sh"))
+	if err := os.WriteFile(rcPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("write activation rc: %v", err)
+	}
+}
+
+func TestWwFunctionIsThinWrapper(t *testing.T) {
+	home := t.TempDir()
+	rcPath := filepath.Join(home, ".zshrc")
+	writeActivationRc(t, home, rcPath)
+
+	out := runShell(t, home, fmt.Sprintf(`
+		source %q
+		declare -f ww
+	`, rcPath))
+
+	if lines := strings.Count(strings.TrimSpace(out), "\n") + 1; lines > 4 || !strings.Contains(out, `__ww_main "$@"`) {
+		t.Fatalf("expected ww to be a short wrapper around __ww_main, got %q", out)
+	}
 }

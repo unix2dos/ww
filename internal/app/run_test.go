@@ -61,18 +61,10 @@ func TestRunHelperHelpPrintsUsageAndExitsZero(t *testing.T) {
 	}
 }
 
-func TestRunInitPrintsShellSetupForLibexecLayout(t *testing.T) {
+func TestRunInitPrintsEmbeddedShellFunction(t *testing.T) {
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
-	root := t.TempDir()
-	helperPath := filepath.Join(root, "bin", "ww-helper")
-	shellPath := filepath.Join(root, "libexec", "ww.sh")
-	if err := os.MkdirAll(filepath.Dir(shellPath), 0o755); err != nil {
-		t.Fatalf("mkdir libexec: %v", err)
-	}
-	if err := os.WriteFile(shellPath, []byte("ww() { :; }\n"), 0o644); err != nil {
-		t.Fatalf("write ww.sh: %v", err)
-	}
+	helperPath := filepath.Join(t.TempDir(), "bin", "ww-helper")
 
 	restoreExecutablePath := executablePath
 	restoreEvalSymlinks := evalSymlinks
@@ -88,46 +80,15 @@ func TestRunInitPrintsShellSetupForLibexecLayout(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("expected exit code 0, got %d, stderr=%q", code, stderr.String())
 	}
-	if got := stdout.String(); !strings.Contains(got, "WW_HELPER_BIN='"+helperPath+"'") {
+	got := stdout.String()
+	if !strings.Contains(got, "WW_HELPER_BIN='"+helperPath+"'") {
 		t.Fatalf("expected helper path in init output, got %q", got)
 	}
-	if got := stdout.String(); !strings.Contains(got, "source '"+shellPath+"'") {
-		t.Fatalf("expected libexec ww.sh path in init output, got %q", got)
+	if !strings.Contains(got, "__ww_main() {") || !strings.Contains(got, "\nww() {") {
+		t.Fatalf("expected embedded ww shell function in init output, got %q", got)
 	}
-	if stderr.Len() != 0 {
-		t.Fatalf("expected no stderr output, got %q", stderr.String())
-	}
-}
-
-func TestRunInitPrintsShellSetupForSiblingLayout(t *testing.T) {
-	stdout := &bytes.Buffer{}
-	stderr := &bytes.Buffer{}
-	root := t.TempDir()
-	helperPath := filepath.Join(root, "bin", "ww-helper")
-	shellPath := filepath.Join(root, "bin", "ww.sh")
-	if err := os.MkdirAll(filepath.Dir(shellPath), 0o755); err != nil {
-		t.Fatalf("mkdir bin: %v", err)
-	}
-	if err := os.WriteFile(shellPath, []byte("ww() { :; }\n"), 0o644); err != nil {
-		t.Fatalf("write ww.sh: %v", err)
-	}
-
-	restoreExecutablePath := executablePath
-	restoreEvalSymlinks := evalSymlinks
-	executablePath = func() (string, error) { return helperPath, nil }
-	evalSymlinks = func(path string) (string, error) { return path, nil }
-	defer func() {
-		executablePath = restoreExecutablePath
-		evalSymlinks = restoreEvalSymlinks
-	}()
-
-	code := Run(context.Background(), []string{"init", "bash"}, bytes.NewReader(nil), stdout, stderr, fakeDeps{})
-
-	if code != 0 {
-		t.Fatalf("expected exit code 0, got %d, stderr=%q", code, stderr.String())
-	}
-	if got := stdout.String(); !strings.Contains(got, "source '"+shellPath+"'") {
-		t.Fatalf("expected sibling ww.sh path in init output, got %q", got)
+	if strings.Contains(got, "source ") {
+		t.Fatalf("expected init to stop sourcing ww.sh from disk, got %q", got)
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("expected no stderr output, got %q", stderr.String())

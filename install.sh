@@ -16,8 +16,9 @@ usage() {
   cat <<'EOF'
 Usage: bash install.sh [--shell zsh|bash] [--rc-file PATH] [--bin-dir PATH]
 
-Installs `ww-helper`, copies `ww.sh`, and appends a managed block that
-sources the shell-first `ww` function from the chosen shell rc file.
+Installs `ww-helper` and prints the one line to add to your shell rc file:
+  eval "$(ww-helper init zsh)"
+Your rc file is not edited, except to remove a block left by older installs.
 EOF
 }
 
@@ -149,27 +150,28 @@ choose_rc_file() {
   printf '%s\n' "$HOME/.zshrc"
 }
 
-append_shell_wrapper() {
-  local rc_file="$1"
-  local ww_helper_bin="$2"
-  local ww_shell_lib="$3"
+has_legacy_block() {
+  local rc_file
+  while IFS= read -r rc_file; do
+    [ -f "$rc_file" ] || continue
+    if grep -qxF "$RC_MARKER_BEGIN" "$rc_file" || grep -qxF "$OLD_RC_MARKER_BEGIN" "$rc_file"; then
+      return 0
+    fi
+  done
+  return 1
+}
 
-  mkdir -p "$(dirname "$rc_file")"
-  touch "$rc_file"
-  strip_managed_block "$rc_file" "$OLD_RC_MARKER_BEGIN" "$OLD_RC_MARKER_END"
-  strip_managed_block "$rc_file" "$RC_MARKER_BEGIN" "$RC_MARKER_END"
-
-  {
-    printf '%s\n' "$RC_MARKER_BEGIN"
-    printf '%s\n' "WW_HELPER_BIN=\"$ww_helper_bin\""
-    printf '%s\n' "source \"$ww_shell_lib\""
-    printf '%s\n' "$RC_MARKER_END"
-  } >>"$rc_file"
+activation_line() {
+  local shell_name="$1"
+  local helper="$BIN_DIR/ww-helper"
+  case ":${PATH:-}:" in
+    *":$BIN_DIR:"*) helper="ww-helper" ;;
+  esac
+  printf 'eval "$(%s init %s)"\n' "$helper" "$shell_name"
 }
 
 install_artifacts() {
   local helper_path="$BIN_DIR/ww-helper"
-  local shell_path="$BIN_DIR/ww.sh"
   local commit=""
   local dirty="false"
   local ldflags=""
@@ -189,8 +191,8 @@ install_artifacts() {
     ldflags="-X 'ww/internal/app.buildCommit=$commit' -X 'ww/internal/app.buildDirty=$dirty'"
     go build -buildvcs=false -ldflags "$ldflags" -o "$helper_path" ./cmd/ww-helper
   fi
-  cp "$REPO_ROOT/shell/ww.sh" "$shell_path"
-  chmod +x "$shell_path"
+  # ww.sh is embedded in ww-helper now; drop copies left by older installs.
+  rm -f "$BIN_DIR/ww.sh"
   rm -f "$BIN_DIR/wt"
   rm -f "$BIN_DIR/ww"
 }
@@ -198,14 +200,28 @@ install_artifacts() {
 parse_args "$@"
 install_artifacts
 RC_TARGET="$(choose_rc_file)"
-clean_managed_blocks <<EOF
+SHELL_NAME="${INSTALL_SHELL:-zsh}"
+case "$RC_TARGET" in
+  *bashrc|*bash_profile) [ -n "$INSTALL_SHELL" ] || SHELL_NAME="bash" ;;
+esac
+
+if has_legacy_block <<EOF
 $(collect_rc_files)
 EOF
-append_shell_wrapper "$RC_TARGET" "$BIN_DIR/ww-helper" "$BIN_DIR/ww.sh"
+then
+  clean_managed_blocks <<EOF
+$(collect_rc_files)
+EOF
+  LEGACY_REMOVED=1
+else
+  LEGACY_REMOVED=0
+fi
 
-printf 'Installed binary:  %s\n' "$BIN_DIR/ww-helper"
-printf 'Installed library: %s\n' "$BIN_DIR/ww.sh"
-printf 'Updated shell rc:  %s\n' "$RC_TARGET"
+printf 'Installed binary: %s\n' "$BIN_DIR/ww-helper"
 printf '\n'
-printf 'Run: source %s\n' "$RC_TARGET"
-printf 'Then: ww (switch), ww list (overview), ww new <name> (create)\n'
+if [ "$LEGACY_REMOVED" -eq 1 ]; then
+  printf 'Removed the old ww shell block from your shell rc files.\n'
+fi
+printf 'To activate ww, add this line to %s (once):\n\n' "$RC_TARGET"
+printf '  %s\n\n' "$(activation_line "$SHELL_NAME")"
+printf 'Then open a new shell and use: ww (switch), ww list (overview), ww new <name> (create)\n'

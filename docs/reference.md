@@ -37,13 +37,15 @@ Install the latest release for your current platform:
 
 ```bash
 curl -fsSL https://github.com/unix2dos/ww/releases/latest/download/install-release.sh | bash
+echo 'eval "$(ww-helper init zsh)"' >> ~/.zshrc
 source ~/.zshrc
 ```
 
 For Bash:
 
 ```bash
-curl -fsSL https://github.com/unix2dos/ww/releases/latest/download/install-release.sh | bash -s -- --shell bash --rc-file ~/.bashrc
+curl -fsSL https://github.com/unix2dos/ww/releases/latest/download/install-release.sh | bash -s -- --shell bash
+echo 'eval "$(ww-helper init bash)"' >> ~/.bashrc
 source ~/.bashrc
 ```
 
@@ -61,12 +63,15 @@ This path does not require Go. It downloads the installer script from the latest
 git clone https://github.com/unix2dos/ww.git
 cd ww
 bash install.sh
+echo 'eval "$(ww-helper init zsh)"' >> ~/.zshrc
 source ~/.zshrc
 ```
 
-If you use Bash, reload with `source ~/.bashrc` instead.
+If you use Bash, add `eval "$(ww-helper init bash)"` to `~/.bashrc` instead.
 
-The installer puts `ww-helper` and `ww.sh` into your target bin directory, then appends a managed shell block that exposes `ww`.
+The installer puts `ww-helper` into your target bin directory and prints the `eval` line to add; it does not edit your shell rc file. The `ww` shell function is embedded in `ww-helper`, so `ww-helper init` always matches the installed binary. If `--bin-dir` is not on your PATH, use the full path to `ww-helper` in that line, as the installer shows.
+
+Earlier versions wrote a `# ww shell wrapper begin` block into your rc file. Installing or uninstalling now removes that block (writing through symlinked rc files), so add the `eval` line after upgrading.
 
 Source installs require a working Go toolchain.
 
@@ -76,16 +81,17 @@ Source installs require a working Go toolchain.
 tar -xzf ww-vX.Y.Z-darwin-arm64.tar.gz
 cd ww-vX.Y.Z-darwin-arm64
 bash install.sh
+echo 'eval "$(ww-helper init zsh)"' >> ~/.zshrc
 source ~/.zshrc
 ```
 
-Release bundle installs copy the prebuilt `bin/ww-helper` binary and `ww.sh`, and do not require Go.
+Release bundle installs copy the prebuilt `bin/ww-helper` binary and do not require Go.
 
 ### Installer Options
 
 ```bash
 bash install.sh --shell zsh
-bash install.sh --shell bash --rc-file ~/.bashrc
+bash install.sh --shell bash      # print the bash activation line
 bash install.sh --bin-dir ~/.local/bin
 ```
 
@@ -93,10 +99,9 @@ bash install.sh --bin-dir ~/.local/bin
 
 ```bash
 bash uninstall.sh
-source ~/.zshrc
 ```
 
-If you installed into Bash, reload `~/.bashrc` instead.
+Then remove the `eval "$(ww-helper init ...)"` line from your shell rc file and open a new shell.
 
 ## Usage
 

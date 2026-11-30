@@ -1,4 +1,4 @@
-ww_print_help() {
+__ww_print_help() {
   cat <<'EOF'
 Usage:
   ww [switch] [<index>|<name>]
@@ -32,7 +32,7 @@ Examples:
 EOF
 }
 
-ww_has_json_flag() {
+__ww_has_json_flag() {
   local arg
   for arg in "$@"; do
     if [ "$arg" = "--json" ]; then
@@ -42,7 +42,7 @@ ww_has_json_flag() {
   return 1
 }
 
-ww_is_helper_only_new_flag() {
+__ww_is_helper_only_new_flag() {
   case "${1-}" in
     --label|--label=*|--ttl|--ttl=*|--message|--message=*|-m)
       return 0
@@ -51,10 +51,10 @@ ww_is_helper_only_new_flag() {
   return 1
 }
 
-ww_validate_human_new_args() {
+__ww_validate_human_new_args() {
   local arg
   for arg in "$@"; do
-    if ww_is_helper_only_new_flag "$arg"; then
+    if __ww_is_helper_only_new_flag "$arg"; then
       printf '%s\n' "ww new only supports creating a worktree." >&2
       printf '%s\n' "For metadata-aware automation, use ww-helper new-path ..." >&2
       return 2
@@ -63,7 +63,7 @@ ww_validate_human_new_args() {
   return 0
 }
 
-ww() {
+__ww_main() {
   local ww_helper_bin="${WW_HELPER_BIN:-ww-helper}"
   local target
 
@@ -73,7 +73,7 @@ ww() {
       ;;
     switch)
       shift
-      if ww_has_json_flag "$@"; then
+      if __ww_has_json_flag "$@"; then
         "$ww_helper_bin" switch-path "$@"
         return $?
       fi
@@ -81,8 +81,8 @@ ww() {
       ;;
     new)
       shift
-      ww_validate_human_new_args "$@" || return $?
-      if ww_has_json_flag "$@"; then
+      __ww_validate_human_new_args "$@" || return $?
+      if __ww_has_json_flag "$@"; then
         "$ww_helper_bin" new-path "$@"
         return $?
       fi
@@ -98,7 +98,7 @@ ww() {
       return $?
       ;;
     help|-h|--help)
-      ww_print_help
+      __ww_print_help
       return 0
       ;;
     version|-v|--version)
@@ -107,7 +107,7 @@ ww() {
       return $?
       ;;
     *)
-      if ww_has_json_flag "$@"; then
+      if __ww_has_json_flag "$@"; then
         "$ww_helper_bin" switch-path "$@"
         return $?
       fi
@@ -120,4 +120,9 @@ ww() {
   fi
 
   cd "$target" || return $?
+}
+
+# Keep the public function tiny so `which ww` / `type ww` stays readable.
+ww() {
+  __ww_main "$@"
 }

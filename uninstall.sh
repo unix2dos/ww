@@ -15,8 +15,8 @@ usage() {
   cat <<'EOF'
 Usage: bash uninstall.sh [--shell zsh|bash] [--rc-file PATH] [--bin-dir PATH]
 
-Removes the installed helper binary, shell library, and deletes the managed
-shell block that exposes `ww`.
+Removes the installed helper binary and any managed shell block left by
+older installs. Remove your eval "$(ww-helper init ...)" line yourself.
 EOF
 }
 
@@ -158,3 +158,4 @@ EOF
 
 printf 'Removed helper artifacts from %s, %s, %s, and %s\n' "$BIN_DIR/ww-helper" "$BIN_DIR/ww.sh" "$BIN_DIR/ww" "$BIN_DIR/wt"
 printf 'Cleaned shell rc: %s\n' "$RC_TARGET"
+printf 'If you added eval "$(ww-helper init ...)" to your shell rc, remove that line too.\n'

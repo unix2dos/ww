@@ -21,6 +21,7 @@ import (
 	"ww/internal/tasknote"
 	"ww/internal/ui"
 	"ww/internal/worktree"
+	"ww/shell"
 )
 
 // syncIgnoredFn is the function used by runNewPath to sync ignored files into
@@ -284,14 +285,14 @@ func runInit(args []string, out io.Writer, errOut io.Writer) int {
 		return 2
 	}
 
-	helperPath, shellPath, err := resolveInitPaths()
+	helperPath, err := resolveHelperPath()
 	if err != nil {
 		fmt.Fprintln(errOut, err)
 		return 1
 	}
 
 	fmt.Fprintf(out, "WW_HELPER_BIN=%s\n", shellQuote(helperPath))
-	fmt.Fprintf(out, "source %s\n", shellQuote(shellPath))
+	fmt.Fprint(out, shell.Script)
 	return 0
 }
 
@@ -1688,30 +1689,16 @@ func warnStateIssue(errOut io.Writer, err error) {
 	fmt.Fprintln(errOut, err)
 }
 
-func resolveInitPaths() (string, string, error) {
+func resolveHelperPath() (string, error) {
 	execPath, err := executablePath()
 	if err != nil {
-		return "", "", fmt.Errorf("resolve ww-helper path: %w", err)
+		return "", fmt.Errorf("resolve ww-helper path: %w", err)
 	}
-
 	resolvedExecPath, err := evalSymlinks(execPath)
 	if err != nil {
 		resolvedExecPath = execPath
 	}
-	resolvedExecPath = filepath.Clean(resolvedExecPath)
-
-	candidates := []string{
-		filepath.Join(filepath.Dir(resolvedExecPath), "ww.sh"),
-		filepath.Join(filepath.Dir(resolvedExecPath), "..", "libexec", "ww.sh"),
-	}
-	for _, candidate := range candidates {
-		info, statErr := os.Stat(candidate)
-		if statErr == nil && !info.IsDir() {
-			return resolvedExecPath, filepath.Clean(candidate), nil
-		}
-	}
-
-	return "", "", fmt.Errorf("resolve ww.sh path relative to %s: file not found", resolvedExecPath)
+	return filepath.Clean(resolvedExecPath), nil
 }
 
 func shellQuote(value string) string {

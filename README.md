@@ -41,8 +41,11 @@ Or install the latest release for your shell:
 
 ```bash
 curl -fsSL https://github.com/unix2dos/ww/releases/latest/download/install-release.sh | bash
+echo 'eval "$(ww-helper init zsh)"' >> ~/.zshrc
 source ~/.zshrc
 ```
+
+The installers never edit your shell rc file; they print the one `eval` line to add.
 
 Then try the loop inside any Git repository:
 
