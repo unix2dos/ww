@@ -15,6 +15,9 @@ type RemovalPreview struct {
 	Dirty        bool
 	BranchMerged bool
 	DeleteBranch bool
+	// Fresh marks a branch that is identical to the base and has never had a commit or merge
+	// of its own: just created, not finished, so cleanup should not batch-delete it.
+	Fresh bool
 }
 
 type RemoveOptions struct {
@@ -56,6 +59,8 @@ func PreviewRemoval(ctx context.Context, runner Runner, item worktree.Worktree, 
 	}
 	preview.BranchMerged = merged
 	preview.DeleteBranch = merged && item.BranchLabel != baseBranch
+	preview.Fresh = merged && identicalToBase(ctx, runner, item.Path, item.BranchLabel, baseBranch) &&
+		!branchHasOwnHistory(ctx, runner, item.Path, item.BranchLabel)
 	return preview, nil
 }
 
@@ -212,4 +217,37 @@ func nonEmptyLines(out []byte) []string {
 		}
 	}
 	return lines
+}
+
+// identicalToBase reports whether the branch tip equals the local or origin base tip.
+func identicalToBase(ctx context.Context, runner Runner, path, branch, baseBranch string) bool {
+	tip := revParse(ctx, runner, path, "refs/heads/"+branch)
+	if tip == "" {
+		return false
+	}
+	for _, base := range []string{baseBranch, "refs/remotes/origin/" + baseBranch} {
+		if revParse(ctx, runner, path, base) == tip {
+			return true
+		}
+	}
+	return false
+}
+
+func revParse(ctx context.Context, runner Runner, path, ref string) string {
+	out, _, err := runner.Run(ctx, "git", "-C", path, "rev-parse", "--verify", "--quiet", ref)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// branchHasOwnHistory reports whether the branch reflog shows anything beyond its creation,
+// such as a commit or merge. It tells "work finished and landed" from "just created" when the
+// branch tip equals the base. A missing reflog counts as no history.
+func branchHasOwnHistory(ctx context.Context, runner Runner, path, branch string) bool {
+	out, _, err := runner.Run(ctx, "git", "-C", path, "reflog", "show", "--format=%gs", "refs/heads/"+branch)
+	if err != nil {
+		return false
+	}
+	return len(nonEmptyLines(out)) > 1
 }

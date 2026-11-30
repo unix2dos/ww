@@ -252,3 +252,45 @@ func TestReviewDetailsForDetachedHeadCountsCommitsOnNoOtherRef(t *testing.T) {
 		t.Fatalf("expected only commits no other ref holds, got %#v", got.LocalOnly)
 	}
 }
+
+func TestPreviewRemovalMarksFreshBranchIdenticalToBase(t *testing.T) {
+	path := "/repo/.worktrees/new"
+	runner := &recordingRunner{
+		outputs: map[string]string{
+			key("git", "-C", path, "status", "--porcelain", "--", ".", ":(exclude).worktrees"): "",
+			key("git", "-C", path, "branch", "--format=%(refname:short)", "--merged", "main"):  "main\nnew\n",
+			key("git", "-C", path, "rev-parse", "--verify", "--quiet", "refs/heads/new"):       "abc\n",
+			key("git", "-C", path, "rev-parse", "--verify", "--quiet", "main"):                 "abc\n",
+			key("git", "-C", path, "reflog", "show", "--format=%gs", "refs/heads/new"):         "branch: Created from main\n",
+		},
+	}
+
+	got, err := PreviewRemoval(context.Background(), runner, worktree.Worktree{Path: path, BranchLabel: "new", BranchRef: "refs/heads/new"}, "main")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !got.Fresh {
+		t.Fatalf("expected a just-created branch identical to main to be fresh, got %#v", got)
+	}
+}
+
+func TestPreviewRemovalIdenticalBranchWithHistoryIsNotFresh(t *testing.T) {
+	path := "/repo/.worktrees/release"
+	runner := &recordingRunner{
+		outputs: map[string]string{
+			key("git", "-C", path, "status", "--porcelain", "--", ".", ":(exclude).worktrees"): "",
+			key("git", "-C", path, "branch", "--format=%(refname:short)", "--merged", "main"):  "main\nrelease\n",
+			key("git", "-C", path, "rev-parse", "--verify", "--quiet", "refs/heads/release"):   "abc\n",
+			key("git", "-C", path, "rev-parse", "--verify", "--quiet", "main"):                 "abc\n",
+			key("git", "-C", path, "reflog", "show", "--format=%gs", "refs/heads/release"):     "merge fix: Merge made\nbranch: Created from main\n",
+		},
+	}
+
+	got, err := PreviewRemoval(context.Background(), runner, worktree.Worktree{Path: path, BranchLabel: "release", BranchRef: "refs/heads/release"}, "main")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.Fresh || !got.BranchMerged {
+		t.Fatalf("expected a branch with its own history to count as merged, got %#v", got)
+	}
+}

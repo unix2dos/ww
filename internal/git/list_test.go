@@ -396,3 +396,39 @@ func key(parts ...string) string {
 type errCommand string
 
 func (e errCommand) Error() string { return fmt.Sprintf("%s", string(e)) }
+
+func TestAnnotateExtendedStatusTreatsIdenticalBranchWithHistoryAsMerged(t *testing.T) {
+	path := "/repo/.worktrees/release"
+	runner := fakeRunner{
+		outputs: map[string]string{
+			key("git", "-C", path, "rev-list", "--left-right", "--count", "release...origin/HEAD"): "0\t0\n",
+			key("git", "-C", path, "reflog", "show", "--format=%gs", "refs/heads/release"):         "merge fix: Merge made\nbranch: Created from origin/main\n",
+		},
+	}
+	items := []worktree.Worktree{{Path: path, BranchRef: "refs/heads/release", BranchLabel: "release"}}
+
+	if err := AnnotateExtendedStatus(context.Background(), runner, items, "origin/HEAD"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !items[0].IsMerged {
+		t.Fatalf("expected identical branch with its own history to count as merged")
+	}
+}
+
+func TestAnnotateExtendedStatusKeepsFreshIdenticalBranchUnmerged(t *testing.T) {
+	path := "/repo/.worktrees/new"
+	runner := fakeRunner{
+		outputs: map[string]string{
+			key("git", "-C", path, "rev-list", "--left-right", "--count", "new...origin/HEAD"): "0\t0\n",
+			key("git", "-C", path, "reflog", "show", "--format=%gs", "refs/heads/new"):         "branch: Created from origin/main\n",
+		},
+	}
+	items := []worktree.Worktree{{Path: path, BranchRef: "refs/heads/new", BranchLabel: "new"}}
+
+	if err := AnnotateExtendedStatus(context.Background(), runner, items, "origin/HEAD"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if items[0].IsMerged {
+		t.Fatalf("expected a just-created branch to stay unmerged")
+	}
+}

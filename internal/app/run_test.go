@@ -1958,8 +1958,7 @@ func TestRunRmCleanupShowsSafeNamesReasonAndCommitSubjects(t *testing.T) {
 		"   last commit: Add alpha feature",
 		"2. beta",
 		"   last commit: Fix beta behavior",
-		"1 worktree needs review: 1 no branch, has own commits.",
-		"1 worktree is blocked: 1 has uncommitted changes.",
+		"Then 2 more will be listed for you to decide.",
 		"Delete these 2? [y/N]",
 	} {
 		if !strings.Contains(plainPrompt, want) {
@@ -1971,8 +1970,7 @@ func TestRunRmCleanupShowsSafeNamesReasonAndCommitSubjects(t *testing.T) {
 		ui.Dim("Safe because: clean files and no work that needs preserving."),
 		ui.Bold("alpha"),
 		ui.Dim("   last commit: Add alpha feature"),
-		ui.Yellow("1 worktree needs review: 1 no branch, has own commits."),
-		ui.Red("1 worktree is blocked: 1 has uncommitted changes."),
+		ui.Dim("Then 2 more will be listed for you to decide."),
 		ui.Bold("Delete these 2? [y/N] "),
 	} {
 		if !strings.Contains(gotPrompt, want) {
@@ -2067,8 +2065,7 @@ func TestRunRmCleanupExplainsReviewAndBlockedCounts(t *testing.T) {
 
 	plain := ui.StripAnsi(stderr.String())
 	for _, want := range []string{
-		"1 worktree needs review: 1 not merged into main.",
-		"1 worktree is blocked: 1 has uncommitted changes.",
+		"Then 2 more will be listed for you to decide.",
 	} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q in stderr, got %q", want, plain)
@@ -2247,8 +2244,7 @@ func TestRunRmCleanupDeletesIdleDetachedTemporaryWorktrees(t *testing.T) {
 		"1 worktree is safe to delete.",
 		"[IDLE] temporary",
 		".worktrees/scratch",
-		"1 worktree needs review: 1 no branch, has own commits.",
-		"1 worktree is blocked: 1 has uncommitted changes.",
+		"Then 2 more will be listed for you to decide.",
 		"Delete this worktree? [y/N]",
 	} {
 		if !strings.Contains(plainPrompt, want) {
@@ -3441,5 +3437,39 @@ func TestRunRmCleanupNeverOffersTheMainCheckout(t *testing.T) {
 	plain := ui.StripAnsi(stderr.String())
 	if !strings.Contains(plain, "These 2 need your decision:") {
 		t.Fatalf("expected the main checkout left out of the decision list, got %q", plain)
+	}
+}
+
+func TestRunRmCleanupKeepsFreshBranchOutOfTheBatch(t *testing.T) {
+	stderr := &bytes.Buffer{}
+	removedCalls := []removeCall{}
+	deps := reviewFixtureDeps(&removedCalls)
+	deps.worktrees = append(deps.worktrees, worktree.Worktree{Path: "/repo/.worktrees/new", BranchLabel: "new", BranchRef: "refs/heads/new"})
+	deps.previews["/repo/.worktrees/new"] = git.RemovalPreview{BaseBranch: "main", BranchMerged: true, DeleteBranch: true, Fresh: true}
+	deps.reviews["/repo/.worktrees/new"] = git.WorktreeReview{}
+
+	Run(context.Background(), []string{"rm"}, strings.NewReader("n\n\n"), &bytes.Buffer{}, stderr, deps)
+
+	plain := ui.StripAnsi(stderr.String())
+	if !strings.Contains(plain, "2 worktrees are safe to delete.") {
+		t.Fatalf("expected the fresh branch left out of the safe batch, got %q", plain)
+	}
+	var newRow string
+	for _, line := range strings.Split(plain, "\n") {
+		if strings.Contains(line, ".worktrees/new") {
+			newRow = line
+		}
+	}
+	if !strings.Contains(newRow, "no new commits") || !strings.HasSuffix(strings.TrimSpace(newRow), "nothing") {
+		t.Fatalf("expected fresh branch listed as 'no new commits' losing nothing, got %q", newRow)
+	}
+}
+
+func TestDecisionIntroUsesSingularForOne(t *testing.T) {
+	if got := decisionIntro(1); got != "This one needs your decision:" {
+		t.Fatalf("got %q", got)
+	}
+	if got := decisionIntro(3); got != "These 3 need your decision:" {
+		t.Fatalf("got %q", got)
 	}
 }

@@ -1336,7 +1336,6 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 
 	var safe []cleanupCandidate
 	var pending []pendingReview
-	var review, blocked reasonCounts
 	for _, item := range filterNonCurrent(items) {
 		if displayRoot != "" && filepath.Clean(item.Path) == filepath.Clean(displayRoot) {
 			continue // the main checkout cannot be removed as a worktree
@@ -1349,43 +1348,28 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 		reason := ""
 		switch {
 		case preview.Dirty:
-			blocked.add("uncommitted changes")
 			reason = "has uncommitted changes"
-			if preview.BranchMerged && item.BranchRef != "" {
-				reason = "merged into " + baseBranch + ", but has uncommitted changes"
-			}
 		case candidate.idleTemporary:
 			safe = append(safe, cleanupCandidate{removalCandidate: candidate})
-		case item.BranchRef != "" && item.BranchLabel != baseBranch && preview.BranchMerged:
+		case item.BranchRef != "" && item.BranchLabel != baseBranch && preview.BranchMerged && !preview.Fresh:
 			subject, _ := deps.LastCommitSubject(ctx, item.Path)
 			safe = append(safe, cleanupCandidate{removalCandidate: candidate, commitSubject: subject})
+		case preview.Fresh:
+			reason = "no new commits"
 		case item.BranchRef == "":
 			reason = "no branch, has own commits"
-			review.add(reason)
 		case item.BranchLabel == baseBranch:
 			reason = "is the base branch"
-			review.add(reason)
 		default:
 			reason = "not merged into " + baseBranch
-			review.add(reason)
 		}
 		if reason != "" {
 			pending = append(pending, pendingReview{removalCandidate: candidate, reason: reason})
 		}
 	}
-	reviewCount, blockedCount := review.total(), blocked.total()
 	stale := skipped.Stale
 	total := len(safe) + stale
 	reader := bufio.NewReader(in)
-
-	printLeftovers := func() {
-		if reviewCount > 0 {
-			fmt.Fprintln(errOut, ui.Yellow(cleanupNeedsReview(reviewCount)+": "+review.String()+"."))
-		}
-		if blockedCount > 0 {
-			fmt.Fprintln(errOut, ui.Red(cleanupBlocked(blockedCount)+": "+blocked.String()+"."))
-		}
-	}
 
 	failed := 0
 	if total == 0 {
@@ -1393,7 +1377,7 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 			fmt.Fprintln(errOut, "Nothing to clean up.")
 			return 0
 		}
-		fmt.Fprintln(errOut, ui.Yellow(fmt.Sprintf("No worktrees are clearly safe to delete. These %d need your decision:", len(pending))))
+		fmt.Fprintln(errOut, ui.Yellow("No worktrees are clearly safe to delete. "+decisionIntro(len(pending))))
 	} else {
 		fmt.Fprintln(errOut, ui.Green(cleanupSafeToDelete(total)+"."))
 		fmt.Fprintln(errOut, ui.Dim("Safe because: clean files and no work that needs preserving."))
@@ -1421,10 +1405,11 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 			}
 			fmt.Fprintf(errOut, "%d. %s\n", len(safe)+1, ui.Bold(label))
 		}
-		if reviewCount > 0 || blockedCount > 0 {
+		if len(pending) > 0 {
+			// The reasons come with the list itself; here only say that it follows.
 			fmt.Fprintln(errOut)
+			fmt.Fprintln(errOut, ui.Dim(fmt.Sprintf("Then %d more will be listed for you to decide.", len(pending))))
 		}
-		printLeftovers()
 		fmt.Fprintln(errOut)
 
 		confirmed, err := confirmPrompt(reader, errOut, ui.Bold(cleanupDeletePrompt(total)))
@@ -1467,7 +1452,7 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 
 	if total > 0 && len(pending) > 0 {
 		fmt.Fprintln(errOut)
-		fmt.Fprintln(errOut, ui.Yellow(fmt.Sprintf("These %d need your decision:", len(pending))))
+		fmt.Fprintln(errOut, ui.Yellow(decisionIntro(len(pending))))
 	}
 	if reviewCleanupLeftovers(ctx, reader, out, errOut, deps, pending, baseBranch, displayRoot) > 0 {
 		failed++
@@ -1476,6 +1461,13 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 		return 1
 	}
 	return 0
+}
+
+func decisionIntro(n int) string {
+	if n == 1 {
+		return "This one needs your decision:"
+	}
+	return fmt.Sprintf("These %d need your decision:", n)
 }
 
 type pendingReview struct {
@@ -1629,7 +1621,7 @@ func writeLeftoverTable(errOut io.Writer, rows []leftoverRow, baseBranch, displa
 		loss := ui.Green("nothing")
 		if text := leftoverLossText(row); text != "" {
 			loss = ui.Yellow(text)
-		} else if row.item.BranchRef != "" {
+		} else if row.item.BranchRef != "" && !row.preview.BranchMerged {
 			loss = ui.Green("nothing (branch kept)")
 		}
 		fmt.Fprintf(errOut, "  %-2d  %-*s  %-*s  %s  %s\n", i+1, dirW, dirs[i], whyW, whys[i], ui.PadRight(ui.Dim(ages[i]), ageW), loss)
@@ -1654,6 +1646,8 @@ func leftoverWhy(row leftoverRow, baseBranch string) string {
 		parts = append(parts, "base branch, "+pluralize(localOnly, "commit")+" not pushed")
 	case row.item.BranchLabel == baseBranch:
 		parts = append(parts, "base branch")
+	case row.preview.Fresh:
+		parts = append(parts, "no new commits")
 	case row.preview.BranchMerged:
 		parts = append(parts, "merged")
 	case localOnly > 0:
@@ -1786,65 +1780,11 @@ func readAnswer(reader *bufio.Reader, errOut io.Writer, prompt string) (string, 
 	return strings.ToLower(strings.TrimSpace(line)), nil
 }
 
-// reasonCounts tallies why worktrees were not offered for cleanup, keeping first-seen order.
-type reasonCounts struct {
-	reasons []string
-	counts  map[string]int
-}
-
-func (r *reasonCounts) add(reason string) {
-	if r.counts == nil {
-		r.counts = map[string]int{}
-	}
-	if r.counts[reason] == 0 {
-		r.reasons = append(r.reasons, reason)
-	}
-	r.counts[reason]++
-}
-
-func (r reasonCounts) total() int {
-	n := 0
-	for _, c := range r.counts {
-		n += c
-	}
-	return n
-}
-
-func (r reasonCounts) String() string {
-	parts := make([]string, 0, len(r.reasons))
-	for _, reason := range r.reasons {
-		n := r.counts[reason]
-		if reason == "uncommitted changes" {
-			verb := "have"
-			if n == 1 {
-				verb = "has"
-			}
-			reason = verb + " " + reason
-		}
-		parts = append(parts, fmt.Sprintf("%d %s", n, reason))
-	}
-	return strings.Join(parts, ", ")
-}
-
 func cleanupSafeToDelete(n int) string {
 	if n == 1 {
 		return "1 worktree is safe to delete"
 	}
 	return fmt.Sprintf("%d worktrees are safe to delete", n)
-}
-
-func cleanupNeedsReview(n int) string {
-	if n == 1 {
-		return "1 worktree needs review"
-	}
-	return fmt.Sprintf("%d worktrees need review", n)
-}
-
-func cleanupBlocked(n int) string {
-	if n == 1 {
-		return "1 worktree is blocked"
-	}
-	return fmt.Sprintf("%d worktrees are blocked", n)
 }
 
 func cleanupDeletePrompt(n int) string {

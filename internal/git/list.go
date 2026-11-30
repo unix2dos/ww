@@ -196,10 +196,10 @@ func AnnotateExtendedStatus(ctx context.Context, runner Runner, items []worktree
 			item.Ahead = ahead
 			item.Behind = behind
 
-			// Merged check: skip when ahead==0 && behind==0 (new branch
-			// just forked from base — git considers it "merged" but it's
-			// really just identical).
+			// Identical to the base: either just created (not merged) or its work already
+			// landed and the base caught up (merged). The reflog tells them apart.
 			if ahead == 0 && behind == 0 {
+				item.IsMerged = branchHasOwnHistory(ctx, runner, item.Path, item.BranchLabel)
 				ch <- result{idx, nil}
 				return
 			}
