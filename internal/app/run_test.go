@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -2132,7 +2133,7 @@ func TestRunRmCleanupOffersAndPrunesStaleRecords(t *testing.T) {
 func reviewFixtureDeps(removedCalls *[]removeCall) fakeDeps {
 	deps := cleanupFixtureDeps(removedCalls)
 	deps.reviews = map[string]git.WorktreeReview{
-		"/repo/.worktrees/open-pr": {Commits: []string{"1111111 add search api"}},
+		"/repo/.worktrees/open-pr": {LocalOnly: []string{"1111111 add search api"}},
 		"/repo/.worktrees/wip":     {Files: []string{" M main.tf", "?? notes.md"}},
 	}
 	return deps
@@ -2164,12 +2165,13 @@ func TestRunRmCleanupListsRemainingWithWhatRemovalLoses(t *testing.T) {
 	for _, want := range []string{
 		"These 2 need your decision:",
 		"WHY KEPT",
+		"ACTIVE",
 		"REMOVING LOSES",
-		"1 commit not merged",
+		"not merged, 1 commit not pushed",
 		"nothing (branch kept)",
-		"2 uncommitted files",
+		"not merged, all pushed, 2 uncommitted files",
 		"1 changed, 1 new file",
-		"Remove which? (e.g. 1 2 · ?1 shows details · Enter keeps all) > ",
+		"Remove which? (e.g. 1 2, 3-5 · nothing = the 1 that loses nothing · ?1 details · Enter keeps all) > ",
 		"Remove 1 worktree? This loses 1 changed, 1 new file. [y/N] ",
 	} {
 		if !strings.Contains(plain, want) {
@@ -2186,7 +2188,7 @@ func TestRunRmCleanupListShowsDetailsAndKeepsAllOnEnter(t *testing.T) {
 	removedCalls := []removeCall{}
 	deps := reviewFixtureDeps(&removedCalls)
 
-	code := Run(context.Background(), []string{"rm", "--cleanup"}, strings.NewReader("y\n?2\n9\n\n"), &bytes.Buffer{}, stderr, deps)
+	code := Run(context.Background(), []string{"rm", "--cleanup"}, strings.NewReader("y\n?2\n?1\n9\n\n"), &bytes.Buffer{}, stderr, deps)
 
 	if code != 0 {
 		t.Fatalf("expected exit code 0, got %d", code)
@@ -2195,7 +2197,7 @@ func TestRunRmCleanupListShowsDetailsAndKeepsAllOnEnter(t *testing.T) {
 		t.Fatalf("expected only the two safe worktrees removed, got %#v", removedCalls)
 	}
 	plain := ui.StripAnsi(stderr.String())
-	for _, want := range []string{"     M main.tf", "    ?? notes.md", "No worktree #9; pick from 1-2."} {
+	for _, want := range []string{"     M main.tf", "    ?? notes.md", "No worktree #9; pick from 1-2.", "commits not pushed anywhere (the branch is kept, so they stay recoverable):"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q in output, got %q", want, plain)
 		}
@@ -3365,5 +3367,79 @@ func TestRunRmCleanupNeverSaysNothingLostForDirtyWorktreeWithoutDetails(t *testi
 	}
 	if !strings.Contains(plain, "This loses uncommitted changes.") {
 		t.Fatalf("expected confirmation to warn about uncommitted changes, got %q", plain)
+	}
+}
+
+func TestRunRmCleanupNothingPicksZeroLossRowsButSkipsRecentOnes(t *testing.T) {
+	stderr := &bytes.Buffer{}
+	removedCalls := []removeCall{}
+	deps := reviewFixtureDeps(&removedCalls)
+	now := time.Now()
+	deps.worktrees = append(deps.worktrees,
+		worktree.Worktree{Path: "/repo/.worktrees/hot", BranchLabel: "hot", BranchRef: "refs/heads/hot"},
+		worktree.Worktree{Path: "/repo/.worktrees/scratch", BranchLabel: "(detached)", IsDetached: true},
+	)
+	deps.metadata = map[string]map[string]state.WorktreeMetadata{
+		"/repo/.git": {"/repo/.worktrees/hot": {LastUsedAt: now.Add(-time.Hour).UnixNano()}},
+	}
+	deps.previews["/repo/.worktrees/hot"] = git.RemovalPreview{BaseBranch: "main"}
+	deps.previews["/repo/.worktrees/scratch"] = git.RemovalPreview{BaseBranch: "main"}
+	deps.detachedUniqueCommits = map[string]int{"/repo/.worktrees/scratch": 1}
+	deps.reviews["/repo/.worktrees/hot"] = git.WorktreeReview{}
+	deps.reviews["/repo/.worktrees/scratch"] = git.WorktreeReview{LocalOnly: []string{"3333333 experiment"}}
+
+	// delete the safe batch, then pick every row that loses nothing
+	code := Run(context.Background(), []string{"rm"}, strings.NewReader("y\nnothing\ny\n"), &bytes.Buffer{}, stderr, deps)
+
+	if code != 0 {
+		t.Fatalf("expected exit code 0, got %d, stderr=%q", code, stderr.String())
+	}
+	var removed []string
+	for _, call := range removedCalls {
+		removed = append(removed, call.item.BranchLabel)
+	}
+	if strings.Join(removed, ",") != "alpha,beta,open-pr" {
+		t.Fatalf("expected only the stale zero-loss row besides the batch, got %v", removed)
+	}
+	plain := ui.StripAnsi(stderr.String())
+	for _, want := range []string{
+		"nothing = the 2 that lose nothing",
+		"1h ago",
+		"Left out 1 active in the last 24h.",
+		"Remove 1 worktree? Nothing uncommitted is lost; branches are kept. [y/N] ",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q in output, got %q", want, plain)
+		}
+	}
+}
+
+func TestParsePicksAcceptsRanges(t *testing.T) {
+	got, problem := parsePicks("1-3, 5 2", 6)
+	if problem != "" || fmt.Sprint(got) != "[0 1 2 4]" {
+		t.Fatalf("expected [0 1 2 4], got %v (%q)", got, problem)
+	}
+	if _, problem := parsePicks("4-2", 6); problem == "" {
+		t.Fatalf("expected a backwards range to be rejected")
+	}
+	if _, problem := parsePicks("5-9", 6); problem == "" {
+		t.Fatalf("expected an out-of-range end to be rejected")
+	}
+}
+
+func TestRunRmCleanupNeverOffersTheMainCheckout(t *testing.T) {
+	stderr := &bytes.Buffer{}
+	removedCalls := []removeCall{}
+	deps := reviewFixtureDeps(&removedCalls)
+	// Shell is in a linked worktree; the main checkout at /repo is not current.
+	deps.worktrees[0].IsCurrent = false
+	deps.worktrees = append(deps.worktrees, worktree.Worktree{Path: "/repo/.worktrees/here", BranchLabel: "here", BranchRef: "refs/heads/here", IsCurrent: true})
+	deps.previews["/repo"] = git.RemovalPreview{BaseBranch: "main", Dirty: true}
+
+	Run(context.Background(), []string{"rm"}, strings.NewReader("n\n\n"), &bytes.Buffer{}, stderr, deps)
+
+	plain := ui.StripAnsi(stderr.String())
+	if !strings.Contains(plain, "These 2 need your decision:") {
+		t.Fatalf("expected the main checkout left out of the decision list, got %q", plain)
 	}
 }

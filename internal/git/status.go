@@ -81,14 +81,16 @@ func BranchMergedIntoBase(ctx context.Context, runner Runner, path, branch, base
 	return false, nil
 }
 
-// DetachedUniqueCommits returns commits reachable from HEAD but not baseBranch.
-func DetachedUniqueCommits(ctx context.Context, runner Runner, path, baseBranch string) (int, error) {
-	out, errOut, err := runner.Run(ctx, "git", "-C", path, "rev-list", "--count", baseBranch+"..HEAD")
+// DetachedUniqueCommits counts commits reachable from HEAD that nothing else holds.
+// The base branch is not used: a commit is unique only if no branch, remote branch or tag holds
+// it, so work merged into an integration branch (e.g. dev) does not count against main.
+func DetachedUniqueCommits(ctx context.Context, runner Runner, path, _ string) (int, error) {
+	out, errOut, err := runner.Run(ctx, "git", "-C", path, "rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags")
 	if err != nil {
 		if isNotGitRepository(err, out, errOut) {
 			return 0, ErrNotGitRepository
 		}
-		return 0, commandError("git rev-list --count base..HEAD", err, errOut)
+		return 0, commandError("git rev-list --count HEAD --not --all-refs", err, errOut)
 	}
 
 	count, err := strconv.Atoi(strings.TrimSpace(string(out)))

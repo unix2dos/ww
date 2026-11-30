@@ -211,24 +211,44 @@ func TestRemoveWorktreeRejectsCurrentWorktree(t *testing.T) {
 	}
 }
 
-func TestReviewDetailsListsUncommittedFilesAndUnmergedCommits(t *testing.T) {
+func TestReviewDetailsListsUncommittedFilesAndUnpushedCommits(t *testing.T) {
 	path := "/wt/feat-a"
 	runner := &recordingRunner{
 		outputs: map[string]string{
-			key("git", "-C", path, "status", "--porcelain", "--", ".", ":(exclude).worktrees"):              " M main.tf\n?? notes.md\n",
-			key("git", "-C", path, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"):          "abc\n",
-			key("git", "-C", path, "log", "--oneline", "HEAD", "--not", "main", "refs/remotes/origin/main"): "1111111 add node logs\n2222222 wire module\n",
+			key("git", "-C", path, "status", "--porcelain", "--", ".", ":(exclude).worktrees"): " M main.tf\n?? notes.md\n",
+			key("git", "-C", path, "log", "--oneline", "HEAD", "--not", "--remotes"):           "1111111 add node logs\n",
+			key("git", "-C", path, "log", "-1", "--format=%ct"):                                "1700000000\n",
 		},
 	}
 
-	got, err := ReviewDetails(context.Background(), runner, path, "main")
+	got, err := ReviewDetails(context.Background(), runner, path, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if strings.Join(got.Files, "|") != " M main.tf|?? notes.md" {
 		t.Fatalf("expected porcelain file lines, got %#v", got.Files)
 	}
-	if strings.Join(got.Commits, "|") != "1111111 add node logs|2222222 wire module" {
-		t.Fatalf("expected unmerged commits, got %#v", got.Commits)
+	if strings.Join(got.LocalOnly, "|") != "1111111 add node logs" {
+		t.Fatalf("expected commits missing from every remote, got %#v", got.LocalOnly)
+	}
+	if got.LastCommitAt != 1700000000*int64(1e9) {
+		t.Fatalf("expected last commit time, got %d", got.LastCommitAt)
+	}
+}
+
+func TestReviewDetailsForDetachedHeadCountsCommitsOnNoOtherRef(t *testing.T) {
+	path := "/wt/scratch"
+	runner := &recordingRunner{
+		outputs: map[string]string{
+			key("git", "-C", path, "log", "--oneline", "HEAD", "--not", "--branches", "--remotes", "--tags"): "3333333 experiment\n",
+		},
+	}
+
+	got, err := ReviewDetails(context.Background(), runner, path, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Join(got.LocalOnly, "|") != "3333333 experiment" {
+		t.Fatalf("expected only commits no other ref holds, got %#v", got.LocalOnly)
 	}
 }

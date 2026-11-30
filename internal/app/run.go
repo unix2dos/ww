@@ -167,8 +167,8 @@ func (d RealDeps) RemoveWorktree(ctx context.Context, item worktree.Worktree, op
 	return git.RemoveWorktree(ctx, git.ExecRunner{}, item, opts)
 }
 
-func (d RealDeps) ReviewDetails(ctx context.Context, item worktree.Worktree, baseBranch string) (git.WorktreeReview, error) {
-	return git.ReviewDetails(ctx, git.ExecRunner{}, item.Path, baseBranch)
+func (d RealDeps) ReviewDetails(ctx context.Context, item worktree.Worktree, _ string) (git.WorktreeReview, error) {
+	return git.ReviewDetails(ctx, git.ExecRunner{}, item.Path, item.BranchRef == "")
 }
 
 func (d RealDeps) LastCommitSubject(ctx context.Context, worktreePath string) (string, error) {
@@ -1338,6 +1338,9 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 	var pending []pendingReview
 	var review, blocked reasonCounts
 	for _, item := range filterNonCurrent(items) {
+		if displayRoot != "" && filepath.Clean(item.Path) == filepath.Clean(displayRoot) {
+			continue // the main checkout cannot be removed as a worktree
+		}
 		preview, err := deps.PreviewRemoval(ctx, item, baseBranch)
 		if err != nil {
 			return writeCommandError("rm", out, errOut, false, err)
@@ -1504,17 +1507,46 @@ func reviewCleanupLeftovers(ctx context.Context, reader *bufio.Reader, out, errO
 		}
 		rows = append(rows, leftoverRow{pendingReview: p, details: details})
 	}
-	writeLeftoverTable(errOut, rows, baseBranch, displayRoot)
+	now := time.Now()
+	writeLeftoverTable(errOut, rows, baseBranch, displayRoot, now)
 
-	example := "1"
-	if len(rows) > 1 {
-		example = "1 2"
+	var zeroLoss []int
+	for i, row := range rows {
+		if leftoverLossText(row) == "" {
+			zeroLoss = append(zeroLoss, i)
+		}
+	}
+	hint := "e.g. 1 2, 3-5"
+	if n := len(zeroLoss); n == 1 {
+		hint += " · nothing = the 1 that loses nothing"
+	} else if n > 1 {
+		hint += fmt.Sprintf(" · nothing = the %d that lose nothing", n)
 	}
 	var picks []int
 	for {
-		answer, err := readAnswer(reader, errOut, ui.Bold(fmt.Sprintf("Remove which? (e.g. %s · ?1 shows details · Enter keeps all) > ", example)))
+		answer, err := readAnswer(reader, errOut, ui.Bold(fmt.Sprintf("Remove which? (%s · ?1 details · Enter keeps all) > ", hint)))
 		if err != nil || answer == "" || answer == "q" {
 			return 0
+		}
+		if answer == "nothing" && len(zeroLoss) > 0 {
+			// Leave out anything touched in the last day: it may still be open in a shell or agent.
+			picks = picks[:0]
+			recent := 0
+			for _, i := range zeroLoss {
+				if leftoverActiveAt(rows[i]) > now.Add(-24*time.Hour).UnixNano() {
+					recent++
+					continue
+				}
+				picks = append(picks, i)
+			}
+			if recent > 0 {
+				fmt.Fprintf(errOut, "Left out %d active in the last 24h.\n", recent)
+			}
+			if len(picks) == 0 {
+				fmt.Fprintln(errOut, "Nothing left to pick; pick by number instead.")
+				continue
+			}
+			break
 		}
 		if strings.HasPrefix(answer, "?") {
 			n, convErr := strconv.Atoi(strings.TrimSpace(answer[1:]))
@@ -1522,7 +1554,7 @@ func reviewCleanupLeftovers(ctx context.Context, reader *bufio.Reader, out, errO
 				fmt.Fprintf(errOut, "No worktree #%s; pick from 1-%d.\n", strings.TrimSpace(answer[1:]), len(rows))
 				continue
 			}
-			writeLeftoverDetails(errOut, rows[n-1], baseBranch)
+			writeLeftoverDetails(errOut, rows[n-1])
 			continue
 		}
 		var problem string
@@ -1546,6 +1578,12 @@ func reviewCleanupLeftovers(ctx context.Context, reader *bufio.Reader, out, errO
 		text = strings.TrimPrefix(text+", uncommitted changes", ", ")
 	}
 	loss := "Nothing uncommitted is lost."
+	for _, i := range picks {
+		if rows[i].item.BranchRef != "" {
+			loss = "Nothing uncommitted is lost; branches are kept."
+			break
+		}
+	}
 	if text != "" {
 		loss = "This loses " + text + "."
 	}
@@ -1574,45 +1612,54 @@ func reviewCleanupLeftovers(ctx context.Context, reader *bufio.Reader, out, errO
 	return failed
 }
 
-func writeLeftoverTable(errOut io.Writer, rows []leftoverRow, baseBranch, displayRoot string) {
+func writeLeftoverTable(errOut io.Writer, rows []leftoverRow, baseBranch, displayRoot string, now time.Time) {
 	dirs := make([]string, len(rows))
 	whys := make([]string, len(rows))
-	dirW, whyW := len("DIRECTORY"), len("WHY KEPT")
+	ages := make([]string, len(rows))
+	dirW, whyW, ageW := len("DIRECTORY"), len("WHY KEPT"), len("ACTIVE")
 	for i, row := range rows {
 		dirs[i] = listDisplayPath(row.displayItem.Path, displayRoot)
 		whys[i] = leftoverWhy(row, baseBranch)
-		dirW, whyW = max(dirW, len(dirs[i])), max(whyW, len(whys[i]))
+		ages[i] = ui.RelativeAge(leftoverActiveAt(row), now)
+		dirW, whyW, ageW = max(dirW, len(dirs[i])), max(whyW, len(whys[i])), max(ageW, len(ages[i]))
 	}
 	fmt.Fprintln(errOut)
-	fmt.Fprintln(errOut, ui.Dim(fmt.Sprintf("  %-2s  %-*s  %-*s  %s", "#", dirW, "DIRECTORY", whyW, "WHY KEPT", "REMOVING LOSES")))
+	fmt.Fprintln(errOut, ui.Dim(fmt.Sprintf("  %-2s  %-*s  %-*s  %-*s  %s", "#", dirW, "DIRECTORY", whyW, "WHY KEPT", ageW, "ACTIVE", "REMOVING LOSES")))
 	for i, row := range rows {
-		loss := ui.Green("nothing (branch kept)")
+		loss := ui.Green("nothing")
 		if text := leftoverLossText(row); text != "" {
 			loss = ui.Yellow(text)
-		} else if row.item.BranchRef == "" || len(row.details.Commits) == 0 {
-			loss = ui.Green("nothing")
+		} else if row.item.BranchRef != "" {
+			loss = ui.Green("nothing (branch kept)")
 		}
-		fmt.Fprintf(errOut, "  %-2d  %-*s  %-*s  %s\n", i+1, dirW, dirs[i], whyW, whys[i], loss)
+		fmt.Fprintf(errOut, "  %-2d  %-*s  %-*s  %s  %s\n", i+1, dirW, dirs[i], whyW, whys[i], ui.PadRight(ui.Dim(ages[i]), ageW), loss)
 	}
 	fmt.Fprintln(errOut)
 }
 
+// leftoverActiveAt is the latest sign of work: a ww visit or the last commit.
+func leftoverActiveAt(row leftoverRow) int64 {
+	return max(row.item.LastUsedAt, row.details.LastCommitAt)
+}
+
 func leftoverWhy(row leftoverRow, baseBranch string) string {
-	commits, files := len(row.details.Commits), len(row.details.Files)
+	localOnly, files := len(row.details.LocalOnly), len(row.details.Files)
 	var parts []string
 	switch {
-	case row.item.BranchRef == "" && commits > 0:
-		parts = append(parts, "no branch, "+pluralize(commits, "own commit"))
+	case row.item.BranchRef == "" && localOnly > 0:
+		parts = append(parts, "no branch, "+pluralize(localOnly, "commit")+" only here")
 	case row.item.BranchRef == "":
 		parts = append(parts, "no branch")
+	case row.item.BranchLabel == baseBranch && localOnly > 0:
+		parts = append(parts, "base branch, "+pluralize(localOnly, "commit")+" not pushed")
 	case row.item.BranchLabel == baseBranch:
 		parts = append(parts, "base branch")
 	case row.preview.BranchMerged:
 		parts = append(parts, "merged")
-	case commits > 0:
-		parts = append(parts, pluralize(commits, "commit")+" not merged")
+	case localOnly > 0:
+		parts = append(parts, "not merged, "+pluralize(localOnly, "commit")+" not pushed")
 	default:
-		parts = append(parts, "not merged")
+		parts = append(parts, "not merged, all pushed")
 	}
 	switch {
 	case files > 0:
@@ -1634,7 +1681,7 @@ func leftoverLosses(row leftoverRow) (changed, added, commits int) {
 		}
 	}
 	if row.item.BranchRef == "" {
-		commits = len(row.details.Commits)
+		commits = len(row.details.LocalOnly)
 	}
 	return changed, added, commits
 }
@@ -1665,37 +1712,45 @@ func lossText(changed, added, commits int) string {
 	return strings.Join(parts, ", ")
 }
 
-func writeLeftoverDetails(errOut io.Writer, row leftoverRow, baseBranch string) {
+func writeLeftoverDetails(errOut io.Writer, row leftoverRow) {
 	fmt.Fprintln(errOut)
 	fmt.Fprintln(errOut, ui.Bold(removalCandidateLabel(row.displayItem)))
-	if len(row.details.Commits) > 0 {
-		header := fmt.Sprintf("commits not in %s (the branch is kept, so they stay recoverable):", baseBranch)
+	if len(row.details.LocalOnly) > 0 {
+		header := "commits not pushed anywhere (the branch is kept, so they stay recoverable):"
 		if row.item.BranchRef == "" {
-			header = "commits not on any branch (lost on removal):"
+			header = "commits on no other branch (lost on removal):"
 		}
-		writeReviewLines(errOut, header, row.details.Commits, reviewMaxCommits)
+		writeReviewLines(errOut, header, row.details.LocalOnly, reviewMaxCommits)
 	}
 	if len(row.details.Files) > 0 {
 		writeReviewLines(errOut, "uncommitted files (lost on removal):", row.details.Files, reviewMaxFiles)
 	}
-	if len(row.details.Commits) == 0 && len(row.details.Files) == 0 {
-		fmt.Fprintln(errOut, "  nothing uncommitted and no commits outside "+baseBranch)
+	if len(row.details.LocalOnly) == 0 && len(row.details.Files) == 0 {
+		fmt.Fprintln(errOut, "  nothing uncommitted, and every commit is also on a remote or another branch")
 	}
 	fmt.Fprintln(errOut)
 }
 
-// parsePicks reads "1 3,5" into zero-based row indexes, keeping order and dropping repeats.
+// parsePicks reads "1 3,5 7-9" into zero-based row indexes, keeping order and dropping repeats.
 func parsePicks(answer string, n int) ([]int, string) {
 	seen := map[int]bool{}
 	var picks []int
 	for _, field := range strings.FieldsFunc(answer, func(r rune) bool { return r == ' ' || r == ',' }) {
-		k, err := strconv.Atoi(field)
-		if err != nil || k < 1 || k > n {
+		lo, hi, isRange := strings.Cut(field, "-")
+		a, errA := strconv.Atoi(lo)
+		b := a
+		var errB error
+		if isRange {
+			b, errB = strconv.Atoi(hi)
+		}
+		if errA != nil || errB != nil || a < 1 || b > n || a > b {
 			return nil, fmt.Sprintf("No worktree #%s; pick from 1-%d.", field, n)
 		}
-		if !seen[k] {
-			seen[k] = true
-			picks = append(picks, k-1)
+		for k := a; k <= b; k++ {
+			if !seen[k] {
+				seen[k] = true
+				picks = append(picks, k-1)
+			}
 		}
 	}
 	return picks, ""

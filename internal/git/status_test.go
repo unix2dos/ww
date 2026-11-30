@@ -126,10 +126,12 @@ func TestLastCommitSubjectReturnsTrimmedSubject(t *testing.T) {
 	}
 }
 
-func TestDetachedUniqueCommitsParsesRevListCount(t *testing.T) {
+func TestDetachedUniqueCommitsCountsCommitsOnNoOtherRef(t *testing.T) {
+	// Commits already on another branch, remote branch or tag are not unique, even if the
+	// base branch lacks them (e.g. work merged into dev but not yet into main).
 	runner := fakeRunner{
 		outputs: map[string]string{
-			key("git", "-C", "/repo", "rev-list", "--count", "main..HEAD"): "2\n",
+			key("git", "-C", "/repo", "rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags"): "2\n",
 		},
 	}
 

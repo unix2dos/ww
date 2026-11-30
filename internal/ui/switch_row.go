@@ -113,7 +113,7 @@ func switchLayoutFor(items []worktree.Worktree, now time.Time, home string) swit
 	for _, item := range items {
 		l.dir = max(l.dir, len(shortenHome(item.Path, home)))
 		l.status = max(l.status, len(StripAnsi(SwitchStatus(item))))
-		l.age = max(l.age, len(relativeAge(activeAt(item), now)))
+		l.age = max(l.age, len(RelativeAge(activeAt(item), now)))
 	}
 	return l
 }
@@ -129,7 +129,7 @@ func formatSwitchRow(item worktree.Worktree, l switchLayout, now time.Time, home
 		item.Index,
 		PadRight(shortenHome(item.Path, home), l.dir),
 		PadRight(SwitchStatus(item), l.status),
-		PadRight(Dim(relativeAge(activeAt(item), now)), l.age),
+		PadRight(Dim(RelativeAge(activeAt(item), now)), l.age),
 		item.BranchLabel,
 	)
 }
@@ -157,8 +157,8 @@ func renderSwitchRows(items []worktree.Worktree) (string, []string) {
 	return switchHeader(l), rows
 }
 
-// relativeAge turns a unix-nanosecond timestamp into "3d ago"; 0 means never used.
-func relativeAge(nanos int64, now time.Time) string {
+// RelativeAge turns a unix-nanosecond timestamp into "3d ago"; 0 means never used.
+func RelativeAge(nanos int64, now time.Time) string {
 	if nanos == 0 {
 		return ""
 	}

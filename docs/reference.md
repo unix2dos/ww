@@ -376,17 +376,20 @@ Without a name, `ww rm` cleans up. It removes all clearly safe worktrees after o
 After the batch step (or if you answer `N` to it), cleanup lists the worktrees it would not delete on its own, one line each:
 
 ```text
-These 3 need your decision:
+These 4 need your decision:
 
-  #   DIRECTORY                       WHY KEPT                           REMOVING LOSES
-  1   ~/repo/.worktrees/search-api    2 commits not merged               nothing (branch kept)
-  2   ~/repo/.worktrees/login-fix     merged, 1 uncommitted file         1 new file
-  3   ~/repo/.worktrees/node-logs     merged, 6 uncommitted files        3 changed, 3 new files
+  #   DIRECTORY                     WHY KEPT                          ACTIVE  REMOVING LOSES
+  1   ~/repo/.worktrees/search-api  not merged, all pushed            6w ago  nothing (branch kept)
+  2   ~/repo/.worktrees/login-fix   not merged, 1 commit not pushed   2d ago  nothing (branch kept)
+  3   ~/repo/.worktrees/node-logs   merged, 6 uncommitted files       5w ago  3 changed, 3 new files
+  4   ~/repo/.worktrees/scratch     no branch, 2 commits only here    4w ago  2 commits
 
-Remove which? (e.g. 1 2 · ?1 shows details · Enter keeps all) >
+Remove which? (e.g. 1 2, 3-5 · nothing = the 2 that lose nothing · ?1 details · Enter keeps all) >
 ```
 
-Type numbers to remove several at once (`1 2`), `?N` to see that worktree's files and commits, or Enter to keep them all. A final prompt sums up what the picked worktrees would lose. Removing an unmerged worktree keeps its branch, so its commits stay recoverable; only uncommitted files, and commits on a detached HEAD, are lost.
+Type numbers or ranges to remove several at once (`1 2`, `3-5`), `nothing` to pick every row that loses nothing, `?N` to see that worktree's files and commits, or Enter to keep them all. `nothing` leaves out worktrees active in the last 24 hours, since they may still be open in a shell or agent. A final prompt sums up what the picked worktrees would lose.
+
+Commit counts compare against every branch, remote branch, and tag, not just the base branch, so repos that integrate through another branch (for example `dev` before `main`) show only the commits that would actually be lost or are not pushed. Removing a worktree keeps its branch, so its commits stay recoverable; only uncommitted files, and commits that no other ref holds on a detached HEAD, are lost. The main checkout is never offered for removal.
 
 ### Typical Flow
 

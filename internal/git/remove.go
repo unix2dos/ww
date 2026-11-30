@@ -174,11 +174,16 @@ func branchListedAsMerged(ctx context.Context, runner Runner, path, branch, base
 
 // WorktreeReview is what a person needs to decide whether to remove a worktree anyway.
 type WorktreeReview struct {
-	Files   []string // `git status --porcelain` lines; these are lost on removal
-	Commits []string // one-line commits on HEAD that are not in the base (local or origin)
+	Files []string // `git status --porcelain` lines; these are lost on removal
+	// LocalOnly lists commits no remote holds. For a detached HEAD it lists commits no branch,
+	// remote branch or tag holds either, which are lost on removal.
+	LocalOnly    []string
+	LastCommitAt int64 // unix nanoseconds; 0 if unknown
 }
 
-func ReviewDetails(ctx context.Context, runner Runner, path, baseBranch string) (WorktreeReview, error) {
+// ReviewDetails compares against every ref rather than the base branch alone, so repos that
+// integrate through another branch (e.g. dev before main) do not report inflated counts.
+func ReviewDetails(ctx context.Context, runner Runner, path string, detached bool) (WorktreeReview, error) {
 	var review WorktreeReview
 	out, errOut, err := runner.Run(ctx, "git", "-C", path, "status", "--porcelain", "--", ".", ":(exclude).worktrees")
 	if err != nil {
@@ -186,16 +191,16 @@ func ReviewDetails(ctx context.Context, runner Runner, path, baseBranch string) 
 	}
 	review.Files = nonEmptyLines(out)
 
-	args := []string{"-C", path, "log", "--oneline", "HEAD", "--not", baseBranch}
-	remoteRef := "refs/remotes/origin/" + baseBranch
-	if _, _, err := runner.Run(ctx, "git", "-C", path, "rev-parse", "--verify", "--quiet", remoteRef); err == nil {
-		args = append(args, remoteRef)
+	args := []string{"-C", path, "log", "--oneline", "HEAD", "--not", "--remotes"}
+	if detached {
+		args = []string{"-C", path, "log", "--oneline", "HEAD", "--not", "--branches", "--remotes", "--tags"}
 	}
 	out, errOut, err = runner.Run(ctx, "git", args...)
 	if err != nil {
 		return review, commandError("git log --oneline", err, errOut)
 	}
-	review.Commits = nonEmptyLines(out)
+	review.LocalOnly = nonEmptyLines(out)
+	review.LastCommitAt = lastCommitAt(ctx, runner, path)
 	return review, nil
 }
 

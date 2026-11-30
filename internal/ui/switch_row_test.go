@@ -129,7 +129,7 @@ func TestActiveUsesLaterOfVisitAndCommit(t *testing.T) {
 		LastUsedAt:   now.Add(-10 * 24 * time.Hour).UnixNano(),
 		LastCommitAt: now.Add(-3 * time.Hour).UnixNano(),
 	}
-	if got := relativeAge(activeAt(item), now); got != "3h ago" {
+	if got := RelativeAge(activeAt(item), now); got != "3h ago" {
 		t.Fatalf("expected latest activity from commit time, got %q", got)
 	}
 }
@@ -145,11 +145,11 @@ func TestRelativeAge(t *testing.T) {
 		100 * 24 * time.Hour: "3mo ago",
 	}
 	for ago, want := range cases {
-		if got := relativeAge(now.Add(-ago).UnixNano(), now); got != want {
+		if got := RelativeAge(now.Add(-ago).UnixNano(), now); got != want {
 			t.Errorf("%v: got %q, want %q", ago, got, want)
 		}
 	}
-	if got := relativeAge(0, now); got != "" {
+	if got := RelativeAge(0, now); got != "" {
 		t.Errorf("never used: got %q, want empty", got)
 	}
 }
