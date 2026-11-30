@@ -88,6 +88,42 @@ func TestInstallSupportsCustomRcFileAndBinDir(t *testing.T) {
 	}
 }
 
+func TestInstallAndUninstallPreserveSymlinkedRcFile(t *testing.T) {
+	home := t.TempDir()
+	target := filepath.Join(home, "dotfiles", "zsh", ".zshrc")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatalf("mkdir dotfiles: %v", err)
+	}
+	if err := os.WriteFile(target, []byte("# mine\n"), 0o644); err != nil {
+		t.Fatalf("write rc target: %v", err)
+	}
+	rcPath := filepath.Join(home, ".zshrc")
+	if err := os.Symlink(target, rcPath); err != nil {
+		t.Fatalf("symlink rc file: %v", err)
+	}
+
+	assertSymlinked := func(step string, wantBlock bool) {
+		t.Helper()
+		if info, err := os.Lstat(rcPath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("after %s: expected %s to stay a symlink, err=%v", step, rcPath, err)
+		}
+		data, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("after %s: read rc target: %v", step, err)
+		}
+		if !strings.HasPrefix(string(data), "# mine\n") || strings.Contains(string(data), "ww shell wrapper begin") != wantBlock {
+			t.Fatalf("after %s: unexpected rc target content %q", step, string(data))
+		}
+	}
+
+	runInstall(t, home)
+	assertSymlinked("first install", true)
+	runInstall(t, home)
+	assertSymlinked("reinstall", true)
+	runUninstall(t, home)
+	assertSymlinked("uninstall", false)
+}
+
 func TestUninstallRemovesManagedBlockAndBinary(t *testing.T) {
 	home := t.TempDir()
 	rcPath := filepath.Join(home, ".zshrc")

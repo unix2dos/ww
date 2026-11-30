@@ -109,7 +109,9 @@ strip_managed_block() {
     $0 == end { skip = 0; next }
     skip != 1 { print }
   ' "$rc_file" >"$tmp"
-  mv "$tmp" "$rc_file"
+  # Write in place: mv would replace a symlinked rc file and reset its permissions.
+  cat "$tmp" >"$rc_file"
+  rm -f "$tmp"
 }
 
 collect_rc_files() {
