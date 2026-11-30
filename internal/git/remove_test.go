@@ -35,6 +35,30 @@ func TestPreviewRemovalMarksDirtyAndUnmergedWorktree(t *testing.T) {
 	}
 }
 
+func TestPreviewRemovalCountsBranchMergedIntoRemoteBase(t *testing.T) {
+	// Local main is stale; the branch only landed on origin/main.
+	runner := &recordingRunner{
+		outputs: map[string]string{
+			key("git", "-C", "/repo/.worktrees/feat-a", "status", "--porcelain", "--", ".", ":(exclude).worktrees"):                    "",
+			key("git", "-C", "/repo/.worktrees/feat-a", "branch", "--format=%(refname:short)", "--merged", "main"):                     "main\n",
+			key("git", "-C", "/repo/.worktrees/feat-a", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"):                "abc\n",
+			key("git", "-C", "/repo/.worktrees/feat-a", "branch", "--format=%(refname:short)", "--merged", "refs/remotes/origin/main"): "main\nfeat-a\n",
+		},
+	}
+
+	got, err := PreviewRemoval(context.Background(), runner, worktree.Worktree{
+		Path:        "/repo/.worktrees/feat-a",
+		BranchLabel: "feat-a",
+		BranchRef:   "refs/heads/feat-a",
+	}, "main")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !got.BranchMerged || !got.DeleteBranch {
+		t.Fatalf("expected branch merged into origin/main to count as merged, got %#v", got)
+	}
+}
+
 func TestPreviewRemovalKeepsBaseBranchEvenWhenMerged(t *testing.T) {
 	runner := &recordingRunner{
 		outputs: map[string]string{
@@ -85,7 +109,7 @@ func TestRemoveWorktreeDeletesMergedBranch(t *testing.T) {
 	if _, ok := runner.commands[removeCmd]; !ok {
 		t.Fatalf("expected remove command %q, got %#v", removeCmd, runner.commands)
 	}
-	deleteCmd := key("git", "-C", "/repo", "branch", "-d", "feat-a")
+	deleteCmd := key("git", "-C", "/repo", "branch", "-D", "feat-a")
 	if _, ok := runner.commands[deleteCmd]; !ok {
 		t.Fatalf("expected delete command %q, got %#v", deleteCmd, runner.commands)
 	}

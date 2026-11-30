@@ -117,12 +117,14 @@ func RemoveWorktree(ctx context.Context, runner Runner, item worktree.Worktree, 
 		return result, nil
 	}
 
-	deleteOut, deleteErr, err := runner.Run(ctx, "git", "-C", root, "branch", "-d", item.BranchLabel)
+	// -D: ww already verified the branch is merged into the base (local or origin); git's own -d
+	// check compares against the upstream or HEAD instead and would refuse here.
+	deleteOut, deleteErr, err := runner.Run(ctx, "git", "-C", root, "branch", "-D", item.BranchLabel)
 	if err != nil {
 		if isNotGitRepository(err, deleteOut, deleteErr) {
 			return result, ErrNotGitRepository
 		}
-		return result, commandError("git branch -d", err, deleteErr)
+		return result, commandError("git branch -D", err, deleteErr)
 	}
 
 	result.DeletedBranch = true
@@ -141,7 +143,20 @@ func worktreeDirty(ctx context.Context, runner Runner, path string) (bool, error
 }
 
 func branchMergedInto(ctx context.Context, runner Runner, path, branch, baseBranch string) (bool, error) {
-	out, errOut, err := runner.Run(ctx, "git", "-C", path, "branch", "--format=%(refname:short)", "--merged", baseBranch)
+	merged, err := branchListedAsMerged(ctx, runner, path, branch, baseBranch)
+	if err != nil || merged {
+		return merged, err
+	}
+	// A stale local base must not hide branches that already landed on the remote base.
+	remoteRef := "refs/remotes/origin/" + baseBranch
+	if _, _, err := runner.Run(ctx, "git", "-C", path, "rev-parse", "--verify", "--quiet", remoteRef); err != nil {
+		return false, nil
+	}
+	return branchListedAsMerged(ctx, runner, path, branch, remoteRef)
+}
+
+func branchListedAsMerged(ctx context.Context, runner Runner, path, branch, base string) (bool, error) {
+	out, errOut, err := runner.Run(ctx, "git", "-C", path, "branch", "--format=%(refname:short)", "--merged", base)
 	if err != nil {
 		if isNotGitRepository(err, out, errOut) {
 			return false, ErrNotGitRepository

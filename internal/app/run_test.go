@@ -1886,9 +1886,9 @@ func TestRunRmCleanupShowsSafeNamesReasonAndCommitSubjects(t *testing.T) {
 		"   last commit: Add alpha feature",
 		"2. beta",
 		"   last commit: Fix beta behavior",
-		"1 worktree needs review.",
+		"1 worktree needs review: 1 no branch, has own commits.",
 		"Run ww rm to remove one manually.",
-		"1 worktree is blocked.",
+		"1 worktree is blocked: 1 has uncommitted changes.",
 		"Delete these 2? [y/N]",
 	} {
 		if !strings.Contains(plainPrompt, want) {
@@ -1900,8 +1900,8 @@ func TestRunRmCleanupShowsSafeNamesReasonAndCommitSubjects(t *testing.T) {
 		ui.Dim("Safe because: clean files and no work that needs preserving."),
 		ui.Bold("alpha"),
 		ui.Dim("   last commit: Add alpha feature"),
-		ui.Yellow("1 worktree needs review."),
-		ui.Red("1 worktree is blocked."),
+		ui.Yellow("1 worktree needs review: 1 no branch, has own commits."),
+		ui.Red("1 worktree is blocked: 1 has uncommitted changes."),
 		ui.Bold("Delete these 2? [y/N] "),
 	} {
 		if !strings.Contains(gotPrompt, want) {
@@ -1921,6 +1921,105 @@ func TestRunRmCleanupShowsSafeNamesReasonAndCommitSubjects(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "Removed alpha") || !strings.Contains(stdout.String(), "Removed beta") {
 		t.Fatalf("expected removal output for alpha and beta, got %q", stdout.String())
+	}
+}
+
+func cleanupFixtureDeps(removedCalls *[]removeCall) fakeDeps {
+	merged := func(path, branch string) git.RemovalPreview {
+		return git.RemovalPreview{
+			Worktree:     worktree.Worktree{Path: path, BranchLabel: branch, BranchRef: "refs/heads/" + branch},
+			BaseBranch:   "main",
+			BranchMerged: true,
+			DeleteBranch: true,
+		}
+	}
+	return fakeDeps{
+		repoKey:       "/repo/.git",
+		defaultBranch: "main",
+		removedCalls:  removedCalls,
+		worktrees: []worktree.Worktree{
+			{Path: "/repo", BranchLabel: "main", BranchRef: "refs/heads/main", IsCurrent: true},
+			{Path: "/repo/.worktrees/alpha", BranchLabel: "alpha", BranchRef: "refs/heads/alpha"},
+			{Path: "/repo/.worktrees/beta", BranchLabel: "beta", BranchRef: "refs/heads/beta"},
+			{Path: "/repo/.worktrees/open-pr", BranchLabel: "open-pr", BranchRef: "refs/heads/open-pr"},
+			{Path: "/repo/.worktrees/wip", BranchLabel: "wip", BranchRef: "refs/heads/wip"},
+		},
+		previews: map[string]git.RemovalPreview{
+			"/repo/.worktrees/alpha": merged("/repo/.worktrees/alpha", "alpha"),
+			"/repo/.worktrees/beta":  merged("/repo/.worktrees/beta", "beta"),
+			"/repo/.worktrees/open-pr": {
+				Worktree:   worktree.Worktree{Path: "/repo/.worktrees/open-pr", BranchLabel: "open-pr", BranchRef: "refs/heads/open-pr"},
+				BaseBranch: "main",
+			},
+			"/repo/.worktrees/wip": {
+				Worktree:   worktree.Worktree{Path: "/repo/.worktrees/wip", BranchLabel: "wip", BranchRef: "refs/heads/wip"},
+				BaseBranch: "main",
+				Dirty:      true,
+			},
+		},
+	}
+}
+
+func TestRunRmCleanupContinuesAfterOneRemovalFails(t *testing.T) {
+	stdout := &bytes.Buffer{}
+	stderr := &bytes.Buffer{}
+	removedCalls := []removeCall{}
+	deps := cleanupFixtureDeps(&removedCalls)
+	deps.removeErrs = map[string]error{"/repo/.worktrees/alpha": errors.New("git worktree remove: boom")}
+
+	code := Run(context.Background(), []string{"rm", "--cleanup"}, strings.NewReader("y\n"), stdout, stderr, deps)
+
+	if code != 1 {
+		t.Fatalf("expected exit code 1 when a removal fails, got %d", code)
+	}
+	if len(removedCalls) != 2 {
+		t.Fatalf("expected cleanup to try both safe worktrees, got %#v", removedCalls)
+	}
+	if !strings.Contains(stdout.String(), "Removed beta") {
+		t.Fatalf("expected beta to be removed after alpha failed, got %q", stdout.String())
+	}
+	plain := ui.StripAnsi(stderr.String())
+	for _, want := range []string{"Failed to remove alpha: git worktree remove: boom", "Removed 1 of 2 worktrees; 1 failed."} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q in stderr, got %q", want, plain)
+		}
+	}
+}
+
+func TestRunRmCleanupExplainsReviewAndBlockedCounts(t *testing.T) {
+	stdout := &bytes.Buffer{}
+	stderr := &bytes.Buffer{}
+	deps := cleanupFixtureDeps(&[]removeCall{})
+
+	Run(context.Background(), []string{"rm", "--cleanup"}, strings.NewReader("n\n"), stdout, stderr, deps)
+
+	plain := ui.StripAnsi(stderr.String())
+	for _, want := range []string{
+		"1 worktree needs review: 1 not merged into main.",
+		"1 worktree is blocked: 1 has uncommitted changes.",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q in stderr, got %q", want, plain)
+		}
+	}
+}
+
+func TestRunRmCleanupSaysCancelledWhenDeclined(t *testing.T) {
+	stdout := &bytes.Buffer{}
+	stderr := &bytes.Buffer{}
+	removedCalls := []removeCall{}
+	deps := cleanupFixtureDeps(&removedCalls)
+
+	code := Run(context.Background(), []string{"rm", "--cleanup"}, strings.NewReader("\n"), stdout, stderr, deps)
+
+	if code != 130 {
+		t.Fatalf("expected exit code 130, got %d", code)
+	}
+	if len(removedCalls) != 0 {
+		t.Fatalf("expected no removals, got %#v", removedCalls)
+	}
+	if !strings.Contains(ui.StripAnsi(stderr.String()), "Cancelled. Nothing was removed.") {
+		t.Fatalf("expected cancel message, got %q", stderr.String())
 	}
 }
 
@@ -1967,8 +2066,8 @@ func TestRunRmCleanupDeletesIdleDetachedTemporaryWorktrees(t *testing.T) {
 		"1 worktree is safe to delete.",
 		"[IDLE] temporary",
 		".worktrees/scratch",
-		"1 worktree needs review.",
-		"1 worktree is blocked.",
+		"1 worktree needs review: 1 no branch, has own commits.",
+		"1 worktree is blocked: 1 has uncommitted changes.",
 		"Delete this worktree? [y/N]",
 	} {
 		if !strings.Contains(plainPrompt, want) {
@@ -2072,8 +2171,8 @@ func TestRunRmCleanupWithNoSafeWorktreesDoesNotPrompt(t *testing.T) {
 	got := stderr.String()
 	for _, want := range []string{
 		"No worktrees are clearly safe to delete.",
-		"1 worktree needs review.",
-		"1 worktree is blocked.",
+		"1 worktree needs review: 1 no branch, has own commits.",
+		"1 worktree is blocked: 1 has uncommitted changes.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected no-safe output to contain %q, got %q", want, got)
@@ -2891,6 +2990,7 @@ type fakeDeps struct {
 	previewErr            error
 	removeResult          git.RemoveResult
 	removeErr             error
+	removeErrs            map[string]error
 	removed               *removeCall
 	removedCalls          *[]removeCall
 	lastCommitSubjects    map[string]string
@@ -3113,6 +3213,9 @@ func (f fakeDeps) RemoveWorktree(_ context.Context, item worktree.Worktree, opts
 	}
 	if f.removeErr != nil {
 		return git.RemoveResult{}, f.removeErr
+	}
+	if err := f.removeErrs[item.Path]; err != nil {
+		return git.RemoveResult{}, err
 	}
 	if f.removeResult.WorktreePath != "" || f.removeResult.Branch != "" {
 		return f.removeResult, nil

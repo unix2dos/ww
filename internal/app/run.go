@@ -1309,8 +1309,7 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 	}
 
 	var safe []cleanupCandidate
-	reviewCount := 0
-	blockedCount := 0
+	var review, blocked reasonCounts
 	for _, item := range filterNonCurrent(items) {
 		preview, err := deps.PreviewRemoval(ctx, item, baseBranch)
 		if err != nil {
@@ -1319,24 +1318,29 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 		candidate := newRemovalCandidate(ctx, deps, item, preview, baseBranch)
 		switch {
 		case preview.Dirty:
-			blockedCount++
+			blocked.add("uncommitted changes")
 		case candidate.idleTemporary:
 			safe = append(safe, cleanupCandidate{removalCandidate: candidate})
 		case item.BranchRef != "" && item.BranchLabel != baseBranch && preview.BranchMerged:
 			subject, _ := deps.LastCommitSubject(ctx, item.Path)
 			safe = append(safe, cleanupCandidate{removalCandidate: candidate, commitSubject: subject})
+		case item.BranchRef == "":
+			review.add("no branch, has own commits")
+		case item.BranchLabel == baseBranch:
+			review.add("is the base branch")
 		default:
-			reviewCount++
+			review.add("not merged into " + baseBranch)
 		}
 	}
+	reviewCount, blockedCount := review.total(), blocked.total()
 
 	if len(safe) == 0 {
 		fmt.Fprintln(errOut, ui.Yellow("No worktrees are clearly safe to delete."))
 		if reviewCount > 0 {
-			fmt.Fprintln(errOut, ui.Yellow(cleanupNeedsReview(reviewCount)+"."))
+			fmt.Fprintln(errOut, ui.Yellow(cleanupNeedsReview(reviewCount)+": "+review.String()+"."))
 		}
 		if blockedCount > 0 {
-			fmt.Fprintln(errOut, ui.Red(cleanupBlocked(blockedCount)+"."))
+			fmt.Fprintln(errOut, ui.Red(cleanupBlocked(blockedCount)+": "+blocked.String()+"."))
 		}
 		return 0
 	}
@@ -1361,11 +1365,11 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 		fmt.Fprintln(errOut)
 	}
 	if reviewCount > 0 {
-		fmt.Fprintln(errOut, ui.Yellow(cleanupNeedsReview(reviewCount)+"."))
+		fmt.Fprintln(errOut, ui.Yellow(cleanupNeedsReview(reviewCount)+": "+review.String()+"."))
 		fmt.Fprintln(errOut, ui.Dim("Run ww rm to remove one manually."))
 	}
 	if blockedCount > 0 {
-		fmt.Fprintln(errOut, ui.Red(cleanupBlocked(blockedCount)+"."))
+		fmt.Fprintln(errOut, ui.Red(cleanupBlocked(blockedCount)+": "+blocked.String()+"."))
 	}
 	fmt.Fprintln(errOut)
 
@@ -1375,17 +1379,66 @@ func runRemoveCleanup(ctx context.Context, in io.Reader, out io.Writer, errOut i
 		return writeSelectionError(errOut, err)
 	}
 	if !confirmed {
+		fmt.Fprintln(errOut, "Cancelled. Nothing was removed.")
 		return 130
 	}
 
+	// Keep going past a failure so one stuck worktree does not block the rest of the batch.
+	failed := 0
 	for _, candidate := range safe {
 		result, err := deps.RemoveWorktree(ctx, candidate.displayItem, git.RemoveOptions{BaseBranch: baseBranch})
 		if err != nil {
-			return writeCommandError("rm", out, errOut, false, err)
+			failed++
+			fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Failed to remove %s: %v", removalCandidateLabel(candidate.displayItem), err)))
+			continue
 		}
 		writeRemoveHuman(out, result)
 	}
+	if failed > 0 {
+		fmt.Fprintln(errOut, ui.Red(fmt.Sprintf("Removed %d of %d worktrees; %d failed.", len(safe)-failed, len(safe), failed)))
+		return 1
+	}
 	return 0
+}
+
+// reasonCounts tallies why worktrees were not offered for cleanup, keeping first-seen order.
+type reasonCounts struct {
+	reasons []string
+	counts  map[string]int
+}
+
+func (r *reasonCounts) add(reason string) {
+	if r.counts == nil {
+		r.counts = map[string]int{}
+	}
+	if r.counts[reason] == 0 {
+		r.reasons = append(r.reasons, reason)
+	}
+	r.counts[reason]++
+}
+
+func (r reasonCounts) total() int {
+	n := 0
+	for _, c := range r.counts {
+		n += c
+	}
+	return n
+}
+
+func (r reasonCounts) String() string {
+	parts := make([]string, 0, len(r.reasons))
+	for _, reason := range r.reasons {
+		n := r.counts[reason]
+		if reason == "uncommitted changes" {
+			verb := "have"
+			if n == 1 {
+				verb = "has"
+			}
+			reason = verb + " " + reason
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", n, reason))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func cleanupSafeToDelete(n int) string {
