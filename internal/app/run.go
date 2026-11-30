@@ -1033,9 +1033,9 @@ func orderedWorktrees(ctx context.Context, deps Deps) (string, []worktree.Worktr
 // mentioned when cleanup is not already offering to clear them.
 func warnSkippedWorktrees(errOut io.Writer, repoKey string, skipped git.SkippedWorktrees, mentionStale bool) {
 	if mentionStale && skipped.Stale > 0 {
-		phrase := fmt.Sprintf("%d worktree records point to deleted directories; run 'ww rm --cleanup' to clear them", skipped.Stale)
+		phrase := fmt.Sprintf("%d worktree records point to deleted directories; run 'ww rm' to clear them", skipped.Stale)
 		if skipped.Stale == 1 {
-			phrase = "1 worktree record points to a deleted directory; run 'ww rm --cleanup' to clear it"
+			phrase = "1 worktree record points to a deleted directory; run 'ww rm' to clear it"
 		}
 		fmt.Fprintln(errOut, "warning: "+phrase)
 	}

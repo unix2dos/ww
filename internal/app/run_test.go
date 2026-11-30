@@ -229,7 +229,7 @@ func TestRunListPointsSkippedWorktreesAtFixes(t *testing.T) {
 
 	got := stderr.String()
 	for _, want := range []string{
-		"warning: 2 worktree records point to deleted directories; run 'ww rm --cleanup' to clear them",
+		"warning: 2 worktree records point to deleted directories; run 'ww rm' to clear them",
 		"warning: skipped /elsewhere/broken: its .git link is broken; run 'git -C /repo worktree repair /elsewhere/broken'",
 	} {
 		if !strings.Contains(got, want) {

@@ -247,7 +247,7 @@ Without `fzf`, this opens the built-in selector like:
 *  2   ~/repo/.worktrees/login-redirect  merged into origin/main · 2 files uncommitted  5h ago    fix/login-redirect
  ★ 3   ~/repo                            1 commit not pushed                            just now  main
 
-  1 finished worktree hidden (merged, nothing uncommitted) · ww rm --cleanup
+  1 finished worktree hidden (#4: merged, nothing uncommitted) · ww rm
 Use Up/Down (or j/k). Enter to confirm. Esc/Ctrl-C to cancel.
 ```
 
@@ -265,7 +265,7 @@ Each row says in words what needs attention, instead of raw counters:
 
 `ACTIVE` is the latest sign of work in that worktree: the later of your last switch into it with `ww` and its last commit.
 
-Worktrees that are merged and have nothing uncommitted are finished, so the picker hides them and says how many it hid. They still work with `ww <index>` or `ww switch <name>`, and `ww rm --cleanup` removes them. Use `ww list` for the detailed view with ahead/behind and staged/modified/untracked counts.
+Worktrees that are merged and have nothing uncommitted are finished, so the picker hides them and names their indices, which is why the visible numbers can skip (for example 1, 2, 4). Indices stay fixed by creation time, so `ww 4` always means the same worktree. Hidden ones still work with `ww <index>` or `ww switch <name>`, and `ww rm` removes them. Use `ww list` for the detailed view with ahead/behind and staged/modified/untracked counts.
 
 `ww` ignores its own `.worktrees/` management directory when computing this status so the main worktree is not marked dirty just because linked worktrees exist.
 

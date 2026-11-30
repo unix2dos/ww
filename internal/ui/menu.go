@@ -66,7 +66,7 @@ func FormatSummary(items []worktree.Worktree) string {
 	k := len(safeIndices)
 	hint := fmt.Sprintf("ww rm %s", safeIndices[0])
 	if k > 1 {
-		hint = "ww rm --cleanup"
+		hint = "ww rm"
 	}
 	return fmt.Sprintf("%s · %d safe to remove (%s)", base, k, hint)
 }

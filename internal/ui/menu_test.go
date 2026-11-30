@@ -72,7 +72,7 @@ func TestFormatSummarySummaryRecommendsCleanupForMultipleSafeWorktrees(t *testin
 	if !strings.Contains(got, "2 safe to remove") {
 		t.Fatalf("expected '2 safe to remove' in summary, got %q", got)
 	}
-	if !strings.Contains(got, "ww rm --cleanup)") {
+	if !strings.Contains(got, "(ww rm)") {
 		t.Fatalf("expected cleanup hint, got %q", got)
 	}
 	if strings.Contains(got, "ww rm 2)") || strings.Contains(got, "ww rm 2 3") {

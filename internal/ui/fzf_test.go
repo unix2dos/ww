@@ -41,7 +41,7 @@ func TestSelectWorktreeWithFzfHidesFinishedWorktreesAndSaysSo(t *testing.T) {
 	if strings.Contains(runner.gotStdin, "done") {
 		t.Fatalf("expected finished worktree hidden from fzf, got %q", runner.gotStdin)
 	}
-	if !strings.Contains(strings.Join(runner.gotArgs, " "), "1 finished worktree hidden (merged, nothing uncommitted) · ww rm --cleanup") {
+	if !strings.Contains(strings.Join(runner.gotArgs, " "), "1 finished worktree hidden (#2: merged, nothing uncommitted) · ww rm") {
 		t.Fatalf("expected header explaining hidden worktree, args=%q", runner.gotArgs)
 	}
 }

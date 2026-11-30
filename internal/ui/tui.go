@@ -48,7 +48,7 @@ func (OSRawMode) Prepare(in io.Reader) (func(), error) {
 	}, nil
 }
 
-func RenderTUI(w io.Writer, items []worktree.Worktree, active int, hidden int) {
+func RenderTUI(w io.Writer, items []worktree.Worktree, active int, hidden []int) {
 	fmt.Fprint(w, "\x1b[H\x1b[2J")
 	header, rows := renderSwitchRows(items)
 	fmt.Fprintln(w, " "+header)

@@ -86,30 +86,45 @@ func activeAt(item worktree.Worktree) int64 {
 	return max(item.LastUsedAt, item.LastCommitAt)
 }
 
-// switchCandidates hides finished worktrees from the picker, keeping index order.
-// They stay reachable by index or name; nothing is hidden if that would leave no choices.
-func switchCandidates(items []worktree.Worktree) ([]worktree.Worktree, int) {
+// switchCandidates hides finished worktrees from the picker, keeping index order, and returns
+// the hidden indices. They stay reachable by index or name; nothing is hidden if that would
+// leave no choices.
+func switchCandidates(items []worktree.Worktree) ([]worktree.Worktree, []int) {
 	shown := make([]worktree.Worktree, 0, len(items))
+	var hidden []int
 	for _, item := range items {
-		if !isFinished(item) {
+		if isFinished(item) {
+			hidden = append(hidden, item.Index)
+		} else {
 			shown = append(shown, item)
 		}
 	}
 	if len(shown) == 0 {
-		return items, 0
+		return items, nil
 	}
-	return shown, len(items) - len(shown)
+	return shown, hidden
 }
 
-func hiddenFinishedNote(hidden int) string {
-	if hidden == 0 {
+const maxNamedHidden = 5
+
+// hiddenFinishedNote names the hidden indices so gaps in the numbering make sense.
+func hiddenFinishedNote(hidden []int) string {
+	if len(hidden) == 0 {
 		return ""
 	}
+	names := make([]string, 0, maxNamedHidden+1)
+	for i, index := range hidden {
+		if i == maxNamedHidden {
+			names = append(names, "…")
+			break
+		}
+		names = append(names, fmt.Sprintf("#%d", index))
+	}
 	noun := "worktrees"
-	if hidden == 1 {
+	if len(hidden) == 1 {
 		noun = "worktree"
 	}
-	return fmt.Sprintf("%d finished %s hidden (merged, nothing uncommitted) · ww rm --cleanup", hidden, noun)
+	return fmt.Sprintf("%d finished %s hidden (%s: merged, nothing uncommitted) · ww rm", len(hidden), noun, strings.Join(names, ", "))
 }
 
 type switchLayout struct {

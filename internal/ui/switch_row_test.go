@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -52,8 +53,8 @@ func TestSwitchCandidatesHidesFinishedWorktrees(t *testing.T) {
 
 	shown, hidden := switchCandidates(items)
 
-	if hidden != 1 {
-		t.Fatalf("expected 1 hidden worktree, got %d", hidden)
+	if len(hidden) != 1 || hidden[0] != 2 {
+		t.Fatalf("expected worktree #2 hidden, got %v", hidden)
 	}
 	var labels []string
 	for _, item := range shown {
@@ -69,8 +70,8 @@ func TestSwitchCandidatesKeepsEverythingWhenAllAreFinished(t *testing.T) {
 
 	shown, hidden := switchCandidates(items)
 
-	if len(shown) != 1 || hidden != 0 {
-		t.Fatalf("expected nothing hidden when it would leave no choices, got shown=%v hidden=%d", shown, hidden)
+	if len(shown) != 1 || len(hidden) != 0 {
+		t.Fatalf("expected nothing hidden when it would leave no choices, got shown=%v hidden=%v", shown, hidden)
 	}
 }
 
@@ -124,8 +125,8 @@ func TestSwitchCandidatesNeverHidesBaseBranch(t *testing.T) {
 		{Index: 2, BranchLabel: "main", IsMerged: true, BaseLabel: "origin/main"},
 	}
 
-	if _, hidden := switchCandidates(items); hidden != 0 {
-		t.Fatalf("expected base branch worktree to stay visible, hidden=%d", hidden)
+	if _, hidden := switchCandidates(items); len(hidden) != 0 {
+		t.Fatalf("expected base branch worktree to stay visible, hidden=%v", hidden)
 	}
 }
 
@@ -137,6 +138,26 @@ func TestActiveUsesLaterOfVisitAndCommit(t *testing.T) {
 	}
 	if got := RelativeAge(activeAt(item), now); got != "3h ago" {
 		t.Fatalf("expected latest activity from commit time, got %q", got)
+	}
+}
+
+func TestHiddenFinishedNoteNamesTheHiddenIndices(t *testing.T) {
+	cases := map[string]string{
+		"":              "",
+		"3":             "1 finished worktree hidden (#3: merged, nothing uncommitted) · ww rm",
+		"3 7":           "2 finished worktrees hidden (#3, #7: merged, nothing uncommitted) · ww rm",
+		"1 2 3 4 5 6 7": "7 finished worktrees hidden (#1, #2, #3, #4, #5, …: merged, nothing uncommitted) · ww rm",
+	}
+	for in, want := range cases {
+		var indices []int
+		for _, f := range strings.Fields(in) {
+			n := 0
+			fmt.Sscan(f, &n)
+			indices = append(indices, n)
+		}
+		if got := hiddenFinishedNote(indices); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
 	}
 }
 
